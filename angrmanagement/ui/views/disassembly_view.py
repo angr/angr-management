@@ -432,11 +432,11 @@ class DisassemblyView(SynchronizedFunctionView):
             return
         range_start, range_end = addr_range
         if isinstance(objects, CFBObjectBatch):
-            # spans without creating the objects
-            spans = ((addr, size) for addr, size, _, _ in objects.intervals())
+            # answered over the batch's records, without creating objects or intervals
+            visible = objects.overlaps(range_start, range_end)
         else:
-            spans = ((addr, obj.size) for addr, obj in objects)
-        if any(addr < range_end and addr + max(size or 1, 1) > range_start for addr, size in spans):
+            visible = any(addr < range_end and addr + max(obj.size or 1, 1) > range_start for addr, obj in objects)
+        if visible:
             self._linear_viewer.refresh_objects()
 
     def on_synchronized_cursor_address_changed(self) -> None:
