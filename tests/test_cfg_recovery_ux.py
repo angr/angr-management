@@ -599,20 +599,29 @@ class TestLazyCfbEvents(CfgRecoveryUxTestCase):
     def test_linear_viewer_refresh_uses_spans(self):
         view = self.disassembly_view()
         self.run_cfg_job()
-        cfb = self.cfb_container.am_obj
         lv = view._linear_viewer
         view._current_view = lv
-        addr, size, _, _ = next(i for i in cfb.intervals() if i[1])
         calls = []
         lv.refresh_objects = lambda: calls.append(1)
+        # a batch of store events, as CFG recovery hands them over
+        batches = []
+        self.proj.analyses.CFB(exclude_region_types={"kernel", "tls"}, on_objects_added=batches.append)
+        batch = batches[-1]
+        addr, size, _, _ = next(i for i in batch.intervals() if i[1])
+        batch._intervals.clear()
+        # a visible span triggers a refresh; neither objects nor intervals are created
         lv.visible_addr_range = lambda: (addr, addr + size)
-        # a batch whose span is visible triggers a refresh, without creating its objects
-        joined = CFBObjectBatch(cfb, [cfb._blanket.items()[:0] + [(addr, cfb[addr])]])
-        view._refresh_linear_viewer_on_objects_added(joined)
+        view._refresh_linear_viewer_on_objects_added(batch)
         assert calls == [1]
         lv.visible_addr_range = lambda: (0, 1)
-        view._refresh_linear_viewer_on_objects_added(joined)
+        view._refresh_linear_viewer_on_objects_added(batch)
         assert calls == [1]
+        assert not batch._intervals and not batch._chunks
+        # plain lists of (addr, obj) still work
+        cfb = self.cfb_container.am_obj
+        lv.visible_addr_range = lambda: (addr, addr + size)
+        view._refresh_linear_viewer_on_objects_added([(addr, cfb[addr])])
+        assert calls == [1, 1]
 
     def test_release_freed_heap(self):
         if sys.platform == "linux" and memory_mod.platform.libc_ver()[0] == "glibc":
