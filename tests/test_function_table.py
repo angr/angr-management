@@ -6,6 +6,7 @@ import unittest
 from typing import TYPE_CHECKING
 
 import angr
+from angr.knowledge_plugins.functions.function_manager import SpillingFunctionDict
 from common import AngrManagementTestCase, test_location
 
 from angrmanagement.ui.views import FunctionsView
@@ -113,6 +114,23 @@ class TestFunctionTableIncrementalRefresh(AngrManagementTestCase):
         new = self._add(2)
         self.table.refresh()
         assert self._raw() == new
+
+    def test_alignment_filter_does_not_load_spilled_functions(self):
+        normal = self._add(4)
+        align = self._add(3, alignment=True)
+        self.funcs.cache_limit = 2
+        function_map = self.funcs._function_map
+        assert isinstance(function_map, SpillingFunctionDict)
+        assert self.funcs.spilled_function_count > 0
+
+        def no_load(*args, **kwargs):
+            raise AssertionError("a function was loaded")
+
+        function_map._load_from_lmdb = no_load  # type: ignore[method-assign]
+        self.table.function_manager = self.funcs
+        assert sorted(self._rows()) == sorted(normal)
+        self.table.toggle_show_alignment_functions()
+        assert sorted(self._rows()) == sorted(normal + align)
 
 
 if __name__ == "__main__":
