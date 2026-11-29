@@ -145,6 +145,23 @@ class TestFunctionTableIncrementalRefresh(AngrManagementTestCase):
 
         function_map._load_from_lmdb = no_load  # type: ignore[method-assign]
 
+    def test_names_and_tags_do_not_load_spilled_functions(self):
+        addrs = self._add(4, name="_ZN3foo3barEv")
+        self.funcs[addrs[0]].tags = ("HAS_XOR",)
+        self._forbid_loads()
+        self.table.function_manager = self.funcs
+        model = self.table._table_view._model
+        entries = model.func_list
+        assert entries is not None
+        assert [e.demangled_name for e in entries] == ["foo::bar()"] * 4
+        assert [e.tags for e in entries] == [["HAS_XOR"], [], [], []]
+        model.sort(model.NAME_COL, Qt.SortOrder.AscendingOrder)
+        model.sort(model.TAGS_COL, Qt.SortOrder.AscendingOrder)
+        self.table.filter_functions("no_such_name")
+        assert self._rows() == []
+        self.table.filter_functions("xor")
+        assert self._rows() == [addrs[0]]
+
     def test_binary_names(self):
         self.proj.analyses.CFGFast(normalize=True)
         self.funcs = self.proj.kb.functions

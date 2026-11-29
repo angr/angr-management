@@ -101,13 +101,11 @@ class FunctionTableEntry:
 
     @property
     def demangled_name(self) -> str:
-        func = self._meta_func()
-        return func.demangled_name if func is not None else self.name
+        return self._funcman.get_func_demangled_name(self.addr) or self.name
 
     @property
     def tags(self) -> list[str]:
-        func = self._meta_func()
-        return list(func.tags) if func is not None else []
+        return list(self._funcman.get_func_tags(self.addr))
 
     @property
     def size(self) -> int:
