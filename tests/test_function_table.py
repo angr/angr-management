@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import unittest
 from typing import TYPE_CHECKING
+from unittest import mock
 
 import angr
 from angr.knowledge_plugins.functions.function_manager import SpillingFunctionDict
@@ -131,6 +132,15 @@ class TestFunctionTableIncrementalRefresh(AngrManagementTestCase):
         assert sorted(self._rows()) == sorted(normal)
         self.table.toggle_show_alignment_functions()
         assert sorted(self._rows()) == sorted(normal + align)
+
+    def test_reload_filters_once(self):
+        self._add(3)
+        self._add(2, alignment=True)
+        model = self.table._table_view._model
+        with mock.patch.object(model, "filter", wraps=model.filter) as filter_:
+            self.table.function_manager = self.funcs
+        assert filter_.call_count == 1
+        assert len(self._rows()) == 3
 
 
 if __name__ == "__main__":
