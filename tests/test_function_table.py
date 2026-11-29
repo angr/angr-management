@@ -183,6 +183,20 @@ class TestFunctionTableIncrementalRefresh(AngrManagementTestCase):
         del function_map._load_from_lmdb
         assert all(e.binary_name == expected[e.addr] for e in entries if e.addr in hooked)
 
+    def test_sizes_do_not_load_spilled_functions(self):
+        self.proj.analyses.CFGFast(normalize=True)
+        self.funcs = self.proj.kb.functions
+        expected = {addr: (func.size, func.cyclomatic_complexity) for addr, func in self.funcs.items()}
+        self._forbid_loads()
+        self.table.function_manager = self.funcs
+        model = self.table._table_view._model
+        model.sort(model.SIZE_COL, Qt.SortOrder.DescendingOrder)
+        model.sort(model.COMPLEXITY_COL, Qt.SortOrder.DescendingOrder)
+        entries = model._raw_func_list
+        assert entries is not None
+        assert {e.addr: (e.size, e.cyclomatic_complexity) for e in entries} == expected
+        assert [e.cyclomatic_complexity for e in entries] == sorted((c for _, c in expected.values()), reverse=True)
+
     def test_reload_filters_once(self):
         self._add(3)
         self._add(2, alignment=True)
