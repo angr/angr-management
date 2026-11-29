@@ -361,9 +361,10 @@ class QFunctionTableModel(QAbstractTableModel):
             self._raw_func_list = sorted(
                 self._raw_func_list, key=lambda f: self._get_column_data(f, column), reverse=reverse
             )
-        if self._func_list is not None:
-            # sort the filtered list too instead of re-filtering, which keeps the hidden entries in the raw list
-            self._func_list = sorted(self._func_list, key=lambda f: self._get_column_data(f, column), reverse=reverse)
+            if self._func_list is not None:
+                # the filtered list follows the order of the raw list
+                visible = {f.addr for f in self._func_list}
+                self._func_list = [f for f in self._raw_func_list if f.addr in visible]
         self._data_cache.clear()
         self.layoutChanged.emit()
 
