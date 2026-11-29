@@ -609,7 +609,6 @@ class QFunctionTableView(QFastTableView):
             self._model.func_list = []
             return
         self._model.func_list = [FunctionTableEntry(self._functions, addr) for addr in self._functions]
-        self._model.filter(self.filter_text, show_alignment=self.show_alignment_functions)
 
     def _on_function_selected_row(self, row: int) -> None:
         if self._model.func_list is None or self._functions is None:
@@ -695,8 +694,11 @@ class QFunctionTable(QWidget):
         # take the cursor before listing: a function added in between is reported again and skipped by the model
         self._changes_cursor = v.changes_cursor() if v is not None else None
         self._table_view.function_manager = v
-        self.filter_functions(self._filter_box.text())
-        self.update_displayed_function_count()
+        text = self._filter_box.text()
+        if text != self._table_view.filter_text:
+            self.filter_functions(text)
+        else:
+            self.update_displayed_function_count()
 
     #
     # Public methods
