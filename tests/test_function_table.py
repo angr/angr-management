@@ -134,6 +134,38 @@ class TestFunctionTableIncrementalRefresh(AngrManagementTestCase):
         self.table.toggle_show_alignment_functions()
         assert sorted(self._rows()) == sorted(normal + align)
 
+    def _forbid_loads(self) -> None:
+        self.funcs.cache_limit = 2
+        function_map = self.funcs._function_map
+        assert isinstance(function_map, SpillingFunctionDict)
+        assert self.funcs.spilled_function_count > 0
+
+        def no_load(*args, **kwargs):
+            raise AssertionError("a function was loaded")
+
+        function_map._load_from_lmdb = no_load  # type: ignore[method-assign]
+
+    def test_binary_names(self):
+        self.proj.analyses.CFGFast(normalize=True)
+        self.funcs = self.proj.kb.functions
+        expected = {addr: func.binary_name or "" for addr, func in self.funcs.items()}
+        hooked = [addr for addr, func in self.funcs.items() if func.is_simprocedure and not func.is_syscall]
+        assert hooked and len(set(expected.values())) > 1
+        self._add(4)
+        self._forbid_loads()
+        function_map = self.funcs._function_map
+        assert isinstance(function_map, SpillingFunctionDict)
+        self.table.function_manager = self.funcs
+        entries = self.table._table_view._model._raw_func_list
+        assert entries is not None
+        spilled = function_map._spilled_keys
+        plain = [e for e in entries if e.addr in expected and e.addr in spilled and e.addr not in hooked]
+        assert plain
+        assert all(e.binary_name == expected[e.addr] for e in plain)
+        # hooked functions are loaded for the library name of their SimProcedure
+        del function_map._load_from_lmdb
+        assert all(e.binary_name == expected[e.addr] for e in entries if e.addr in hooked)
+
     def test_reload_filters_once(self):
         self._add(3)
         self._add(2, alignment=True)

@@ -123,8 +123,13 @@ class FunctionTableEntry:
 
     @property
     def binary_name(self) -> str:
-        func = self._meta_func()
-        return (func.binary_name or "") if func is not None else ""
+        funcman = self._funcman
+        addr = self.addr
+        if funcman.is_simprocedure_cached(addr) and not funcman.is_syscall_cached(addr):
+            # the binary name of a hooked function is the library name of its SimProcedure
+            func = self._meta_func()
+            return (func.binary_name or "") if func is not None else ""
+        return funcman.get_binary_name_cached(addr) or ""
 
 
 class QFunctionTableModel(QAbstractTableModel):
