@@ -9,6 +9,7 @@ from unittest import mock
 import angr
 from angr.knowledge_plugins.functions.function_manager import SpillingFunctionDict
 from common import AngrManagementTestCase, test_location
+from PySide6.QtCore import Qt
 
 from angrmanagement.ui.views import FunctionsView
 
@@ -141,6 +142,19 @@ class TestFunctionTableIncrementalRefresh(AngrManagementTestCase):
             self.table.function_manager = self.funcs
         assert filter_.call_count == 1
         assert len(self._rows()) == 3
+
+    def test_sort_reads_each_key_once(self):
+        normal = self._add(4)
+        self._add(3, alignment=True)
+        self.table.function_manager = self.funcs
+        model = self.table._table_view._model
+        with mock.patch.object(model, "_get_column_data", wraps=model._get_column_data) as get_data:
+            model.sort(model.ADDRESS_COL, Qt.SortOrder.DescendingOrder)
+        assert get_data.call_count == len(self.funcs)
+        assert self._rows() == sorted(normal, reverse=True)
+        assert self._raw() == sorted(self.funcs.function_addrs_set.copy(), reverse=True)
+        model.sort(model.ADDRESS_COL, Qt.SortOrder.AscendingOrder)
+        assert self._rows() == sorted(normal)
 
 
 if __name__ == "__main__":
