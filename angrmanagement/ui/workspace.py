@@ -1190,6 +1190,11 @@ class Workspace:
         if func is None:
             _l.warning("Could not determine function for addr %#x", addr)
             return
+        node = cfg.get_any_node(addr, anyaddr=True)
+        if node is None or not node.size:
+            # SimProcedures, syscalls and extern functions do not have bytes
+            _l.warning("Address %#x does not have code to undefine", addr)
+            return
 
         md = MemoryData(addr, 1, MemoryDataSort.Integer)  # FIXME: Type, expand size
         cfg.memory_data[md.addr] = md.copy()

@@ -86,13 +86,11 @@ class QDepGraphBlock(QCachedGraphicsItem):
         else:
             # function string
             the_func = locate_function(self._instance, self.addr)
-            if the_func is None:
-                # is it a SimProcedure?
-                if self._instance.project.is_hooked(self.addr):
-                    hooker = self._instance.project.hooked_by(self.addr)
-                    self._function_str = "SimProcedure " + hooker.__class__.__name__.split(".")[-1]
-                else:
-                    self._function_str = "Unknown"
+            if (the_func is None or the_func.is_simprocedure) and self._instance.project.is_hooked(self.addr):
+                hooker = self._instance.project.hooked_by(self.addr)
+                self._function_str = "SimProcedure " + hooker.__class__.__name__.split(".")[-1]
+            elif the_func is None:
+                self._function_str = "Unknown"
             else:
                 offset = self.addr - the_func.addr
                 if not the_func.name:

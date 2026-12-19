@@ -6,28 +6,25 @@ from .block_objects import FunctionHeader, Label, PhiVariable, Variables
 
 if TYPE_CHECKING:
     from angr import Project
+    from angr.knowledge_plugins.functions import Function
+
+    from angrmanagement.data.instance import Instance
 
 
-def locate_function(inst, addr: int):
+def locate_function(inst: Instance, addr: int) -> Function | None:
     """
     Locate the function that contains the address.
 
-    :param inst:
-    :param int addr: The address.
+    The start address of a SimProcedure, a syscall or an extern function resolves to that function.
+
+    :param inst: The instance.
+    :param addr: The address.
     :return: The function object or None if address is not inside any function.
-    :rtype: angr.knowledge_plugins.Function or None
     """
 
-    if inst.cfg is None:
+    if inst.cfg.am_none:
         return None
-
-    functions = inst.kb.functions
-    for _, function in functions.items():
-        for block in function.blocks:
-            if block.addr <= addr < block.addr + block.size:
-                return function
-
-    return None
+    return inst.kb.functions.function_containing(addr)
 
 
 def get_label_text(addr: int, kb, function=None):
