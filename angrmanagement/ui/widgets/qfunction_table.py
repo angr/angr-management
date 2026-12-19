@@ -41,7 +41,7 @@ class FunctionTableEntry:
     A single entry in the function table as a proxy for the actual Function object.
     """
 
-    __slots__ = ("_funcman", "addr", "_is_alignment")
+    __slots__ = ("_funcman", "addr", "_is_alignment", "_size", "_cyclomatic_complexity")
 
     def __init__(self, funcman: FunctionManager, addr: int) -> None:
         self._funcman = funcman
@@ -52,6 +52,26 @@ class FunctionTableEntry:
         # caching is_alignment because it's used in filtering; otherwise every time we filter we would need to load
         # the spilled function back up from RuntimeDb.
         self._is_alignment = None
+        # Size and cyclomatic complexity of the function, which need a full load. None when they are not loaded yet.
+        self._size: int | None = None
+        self._cyclomatic_complexity: int | None = None
+
+    def invalidate(self) -> None:
+        """
+        Drop the cached size and cyclomatic complexity so that they are loaded again after the function changes.
+        """
+        self._size = None
+        self._cyclomatic_complexity = None
+
+    def _load_size_info(self) -> tuple[int, int]:
+        if self._size is None or self._cyclomatic_complexity is None:
+            try:
+                func = self._funcman.get_by_addr(self.addr)
+            except KeyError:
+                return 0, 0
+            self._size = func.size
+            self._cyclomatic_complexity = func.cyclomatic_complexity
+        return self._size, self._cyclomatic_complexity
 
     def _meta_func(self) -> Function | None:
         try:
@@ -100,8 +120,7 @@ class FunctionTableEntry:
 
     @property
     def size(self) -> int:
-        func = self._meta_func()
-        return func.size if func is not None else 0
+        return self._load_size_info()[0]
 
     @property
     def number_of_blocks(self) -> int:
@@ -109,8 +128,7 @@ class FunctionTableEntry:
 
     @property
     def cyclomatic_complexity(self) -> int:
-        func = self._meta_func()
-        return func.cyclomatic_complexity if func is not None else 0
+        return self._load_size_info()[1]
 
     @property
     def binary_name(self) -> str:
@@ -195,6 +213,15 @@ class QFunctionTableModel(QAbstractTableModel):
 
     def clear_data_cache(self):
         self._data_cache = {}
+
+    def invalidate_entries(self) -> None:
+        """
+        Drop the values that the table entries and the model cached about functions.
+        """
+        if self._raw_func_list is not None:
+            for entry in self._raw_func_list:
+                entry.invalidate()
+        self._data_cache.clear()
 
     def rowCount(self, *args, **kwargs):  # pylint:disable=unused-argument
         if self.func_list is None:
@@ -498,6 +525,9 @@ class QFunctionTableView(QFastTableView):
     def refresh(self, added_funcs: set[int] | None = None, removed_funcs: set[int] | None = None) -> None:
         if self._functions is None:
             return
+        if added_funcs or removed_funcs:
+            # the remaining functions may have changed as well
+            self._model.invalidate_entries()
         if added_funcs:
             new_funcs = []
             for addr in added_funcs:
