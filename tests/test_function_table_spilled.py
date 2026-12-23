@@ -58,9 +58,8 @@ class TestFunctionTableSpilled(AngrManagementTestCase):
             model.sort(size_col, Qt.SortOrder.AscendingOrder)
             assert [expected[e.addr][0] for e in model.func_list] == sorted(s for s, _ in expected.values())
             assert shown() == expected
-            # at most one full load for each function
-            first = full_loads()
-            assert 0 < first <= len(expected)
+            # sizes come from the function index
+            assert full_loads() == 0
 
             model.sort(complexity_col, Qt.SortOrder.DescendingOrder)
             assert [expected[e.addr][1] for e in model.func_list] == sorted(
@@ -68,13 +67,11 @@ class TestFunctionTableSpilled(AngrManagementTestCase):
             )
             model.sort(size_col, Qt.SortOrder.DescendingOrder)
             assert shown() == expected
-            assert full_loads() == first
+            assert full_loads() == 0
 
-            # a refresh after a function change drops the cached values
             view.reset_cache_and_refresh()
-            assert all(e._size is None and e._cyclomatic_complexity is None for e in model.func_list)
             assert shown() == expected
-            assert full_loads() > first
+            assert full_loads() == 0
 
 
 if __name__ == "__main__":

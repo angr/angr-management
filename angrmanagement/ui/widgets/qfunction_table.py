@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from angr.analyses.code_tagging import CodeTags
 from angr.rust.utils.demangler import demangle as rust_demangle
 from angr.utils.library import get_cpp_function_name
-from PySide6.QtCore import SIGNAL, QAbstractTableModel, QEvent, Qt
+from PySide6.QtCore import QAbstractTableModel, QEvent, Qt
 from PySide6.QtGui import QAction, QBrush, QCursor, QPalette
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -27,6 +27,8 @@ from angrmanagement.ui.toolbars import FunctionTableToolbar
 from angrmanagement.ui.widgets.qfast_table_view import QFastTableView
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     import PySide6
     import PySide6.QtCore
     import PySide6.QtGui
@@ -41,37 +43,11 @@ class FunctionTableEntry:
     A single entry in the function table as a proxy for the actual Function object.
     """
 
-    __slots__ = ("_funcman", "addr", "_is_alignment", "_size", "_cyclomatic_complexity")
+    __slots__ = ("_funcman", "addr")
 
     def __init__(self, funcman: FunctionManager, addr: int) -> None:
         self._funcman = funcman
         self.addr = addr
-        #
-        # cache
-        #
-        # caching is_alignment because it's used in filtering; otherwise every time we filter we would need to load
-        # the spilled function back up from RuntimeDb.
-        self._is_alignment = None
-        # Size and cyclomatic complexity of the function, which need a full load. None when they are not loaded yet.
-        self._size: int | None = None
-        self._cyclomatic_complexity: int | None = None
-
-    def invalidate(self) -> None:
-        """
-        Drop the cached size and cyclomatic complexity so that they are loaded again after the function changes.
-        """
-        self._size = None
-        self._cyclomatic_complexity = None
-
-    def _load_size_info(self) -> tuple[int, int]:
-        if self._size is None or self._cyclomatic_complexity is None:
-            try:
-                func = self._funcman.get_by_addr(self.addr)
-            except KeyError:
-                return 0, 0
-            self._size = func.size
-            self._cyclomatic_complexity = func.cyclomatic_complexity
-        return self._size, self._cyclomatic_complexity
 
     def _meta_func(self) -> Function | None:
         try:
@@ -81,8 +57,7 @@ class FunctionTableEntry:
 
     @property
     def is_syscall(self) -> bool:
-        func = self._meta_func()
-        return bool(func.is_syscall) if func is not None else False
+        return self._funcman.is_syscall_cached(self.addr)
 
     @property
     def is_plt(self) -> bool:
@@ -90,15 +65,11 @@ class FunctionTableEntry:
 
     @property
     def is_simprocedure(self) -> bool:
-        func = self._meta_func()
-        return bool(func.is_simprocedure) if func is not None else False
+        return self._funcman.is_simprocedure_cached(self.addr)
 
     @property
     def is_alignment(self) -> bool:
-        if self._is_alignment is None:
-            func = self._meta_func()
-            self._is_alignment = bool(func.is_alignment) if func is not None else False
-        return self._is_alignment
+        return self._funcman.is_alignment_cached(self.addr)
 
     @property
     def from_signature(self) -> str | None:
@@ -110,17 +81,15 @@ class FunctionTableEntry:
 
     @property
     def demangled_name(self) -> str:
-        func = self._meta_func()
-        return func.demangled_name if func is not None else self.name
+        return self._funcman.get_func_demangled_name(self.addr) or self.name
 
     @property
     def tags(self) -> list[str]:
-        func = self._meta_func()
-        return list(func.tags) if func is not None else []
+        return list(self._funcman.get_func_tags(self.addr))
 
     @property
     def size(self) -> int:
-        return self._load_size_info()[0]
+        return self._funcman.get_func_size(self.addr) or 0
 
     @property
     def number_of_blocks(self) -> int:
@@ -128,12 +97,17 @@ class FunctionTableEntry:
 
     @property
     def cyclomatic_complexity(self) -> int:
-        return self._load_size_info()[1]
+        return self._funcman.get_func_cyclomatic_complexity(self.addr) or 0
 
     @property
     def binary_name(self) -> str:
-        func = self._meta_func()
-        return (func.binary_name or "") if func is not None else ""
+        funcman = self._funcman
+        addr = self.addr
+        if funcman.is_simprocedure_cached(addr) and not funcman.is_syscall_cached(addr):
+            # the binary name of a hooked function is the library name of its SimProcedure
+            func = self._meta_func()
+            return (func.binary_name or "") if func is not None else ""
+        return funcman.get_binary_name_cached(addr) or ""
 
 
 class QFunctionTableModel(QAbstractTableModel):
@@ -154,8 +128,10 @@ class QFunctionTableModel(QAbstractTableModel):
     def __init__(self, workspace: Workspace, instance: Instance, table_view: QFunctionTableView, func_list) -> None:
         super().__init__()
 
+        # _raw_func_list holds every entry; _func_list holds the filtered entries, or None without an active filter
         self._func_list: list[FunctionTableEntry] | None = None
         self._raw_func_list: list[FunctionTableEntry] | None = func_list
+        self._raw_addrs: set[int] = {f.addr for f in func_list} if func_list is not None else set()
         self.workspace = workspace
         self.instance = instance
         self.table_view = table_view
@@ -181,6 +157,7 @@ class QFunctionTableModel(QAbstractTableModel):
     def func_list(self, v) -> None:
         self._func_list = None
         self._raw_func_list = v
+        self._raw_addrs = {f.addr for f in v} if v is not None else set()
         self._data_cache.clear()
         self.filter(self.table_view.filter_text, show_alignment=self.table_view.show_alignment_functions)
 
@@ -200,27 +177,65 @@ class QFunctionTableModel(QAbstractTableModel):
                 # incremental filtering
                 base_func_list = self._func_list
             self._func_list = [
-                func
-                for func in base_func_list
-                if self._func_match_keyword(func, keyword, extra_columns=extra_columns)
-                and (show_alignment or not func.is_alignment)
+                func for func in base_func_list if self._func_visible(func, keyword, show_alignment, extra_columns)
             ]
 
         self._last_filter_keyword = keyword
         self._last_show_alignment = show_alignment
+        self._rows_changed()
+
+    def add_functions(self, addrs: Iterable[int]) -> None:
+        """
+        Append entries for the given function addresses, skipping those already in the table (QFunctionTable reports
+        entries hidden at load time as added). Only the new entries are matched against the current filter.
+        """
+        if self._raw_func_list is None:
+            self.func_list = [FunctionTableEntry(self.table_view.function_manager, addr) for addr in addrs]
+            return
+        funcman = self.table_view.function_manager
+        raw_addrs = self._raw_addrs
+        new_entries = [FunctionTableEntry(funcman, addr) for addr in addrs if addr not in raw_addrs]
+        self._raw_func_list.extend(new_entries)
+        raw_addrs.update(f.addr for f in new_entries)
+
+        keyword = self.table_view.filter_text
+        show_alignment = self.table_view.show_alignment_functions
+        if keyword != self._last_filter_keyword or show_alignment != self._last_show_alignment:
+            # the filter changed without filter() being called
+            self.filter(keyword, show_alignment=show_alignment)
+            return
+        if self._func_list is not None:
+            extra_columns = self.workspace.plugins.count_func_columns()
+            self._func_list.extend(
+                f for f in new_entries if self._func_visible(f, keyword, show_alignment, extra_columns)
+            )
+        self._rows_changed()
+
+    def remove_functions(self, addrs: set[int]) -> None:
+        if self._raw_func_list is None:
+            return
+        self._raw_func_list = [f for f in self._raw_func_list if f.addr not in addrs]
+        self._raw_addrs.difference_update(addrs)
+        if self._func_list is not None:
+            self._func_list = [f for f in self._func_list if f.addr not in addrs]
+        self._rows_changed()
+
+    def _rows_changed(self) -> None:
         self._data_cache.clear()
-        self.emit(SIGNAL("layoutChanged()"))  # type: ignore
+        self.layoutChanged.emit()
+
+    def _func_visible(self, func: FunctionTableEntry, keyword: str, show_alignment: bool, extra_columns: int) -> bool:
+        return self._func_match_keyword(func, keyword, extra_columns=extra_columns) and (
+            show_alignment or not func.is_alignment
+        )
 
     def clear_data_cache(self):
         self._data_cache = {}
 
     def invalidate_entries(self) -> None:
         """
-        Drop the values that the table entries and the model cached about functions.
+        Drop the values that the model cached about functions.
         """
-        if self._raw_func_list is not None:
-            for entry in self._raw_func_list:
-                entry.invalidate()
         self._data_cache.clear()
 
     def rowCount(self, *args, **kwargs):  # pylint:disable=unused-argument
@@ -321,11 +336,16 @@ class QFunctionTableModel(QAbstractTableModel):
         if self.func_list is None:
             return
         self.layoutAboutToBeChanged.emit()
-        self.func_list = sorted(
-            self.func_list,
-            key=lambda f: self._get_column_data(f, column),
-            reverse=order == Qt.SortOrder.DescendingOrder,
-        )
+        reverse = order == Qt.SortOrder.DescendingOrder
+        if self._raw_func_list is not None:
+            self._raw_func_list = sorted(
+                self._raw_func_list, key=lambda f: self._get_column_data(f, column), reverse=reverse
+            )
+            if self._func_list is not None:
+                # the filtered list follows the order of the raw list
+                visible = {f.addr for f in self._func_list}
+                self._func_list = [f for f in self._raw_func_list if f.addr in visible]
+        self._data_cache.clear()
         self.layoutChanged.emit()
 
     #
@@ -522,23 +542,16 @@ class QFunctionTableView(QFastTableView):
         self.context_menu_requested.connect(self._on_context_menu_requested)
         self.key_pressed.connect(self._on_key_pressed)
 
-    def refresh(self, added_funcs: set[int] | None = None, removed_funcs: set[int] | None = None) -> None:
+    def refresh(self, added_funcs: Iterable[int] | None = None, removed_funcs: set[int] | None = None) -> None:
         if self._functions is None:
             return
         if added_funcs or removed_funcs:
             # the remaining functions may have changed as well
             self._model.invalidate_entries()
         if added_funcs:
-            new_funcs = []
-            for addr in added_funcs:
-                f_ = FunctionTableEntry(self._functions, addr)
-                new_funcs.append(f_)
-            if self._model.func_list is None:
-                self._model.func_list = new_funcs
-            else:
-                self._model.func_list += new_funcs
-        if removed_funcs and self._model.func_list:
-            self._model.func_list = [f_ for f_ in self._model.func_list if f_.addr not in removed_funcs]
+            self._model.add_functions(added_funcs)
+        if removed_funcs:
+            self._model.remove_functions(removed_funcs)
         self.viewport_update()
 
     def changeEvent(self, event):  # type: ignore
@@ -577,7 +590,6 @@ class QFunctionTableView(QFastTableView):
             self._model.func_list = []
             return
         self._model.func_list = [FunctionTableEntry(self._functions, addr) for addr in self._functions]
-        self._model.filter(self.filter_text, show_alignment=self.show_alignment_functions)
 
     def _on_function_selected_row(self, row: int) -> None:
         if self._model.func_list is None or self._functions is None:
@@ -641,8 +653,8 @@ class QFunctionTable(QWidget):
         self._toolbar: FunctionTableToolbar
         self._status_label: QLabel
 
-        self._last_known_func_addrs: set[int] = set()
-        self._function_count = None
+        # function_manager.changes_since() cursor of the loaded function list
+        self._changes_cursor: tuple[int, int] | None = None
 
         self._init_widgets(selection_callback)
 
@@ -657,33 +669,33 @@ class QFunctionTable(QWidget):
         return None
 
     @function_manager.setter
-    def function_manager(self, v):
-        self._function_count = len(v) if v is not None else 0
-        if self._table_view is not None:
-            self._table_view.function_manager = v
-        else:
+    def function_manager(self, v: FunctionManager | None):
+        if self._table_view is None:
             raise ValueError("QFunctionTableView is uninitialized.")
-        func_list = self._table_view._model.func_list
-        self._last_known_func_addrs = {func.addr for func in func_list} if func_list else set()
-        self.filter_functions(self._filter_box.text())
-        self.update_displayed_function_count()
+        # take the cursor before listing: a function added in between is reported again and skipped by the model
+        self._changes_cursor = v.changes_cursor() if v is not None else None
+        self._table_view.function_manager = v
+        text = self._filter_box.text()
+        if text != self._table_view.filter_text:
+            self.filter_functions(text)
+        else:
+            self.update_displayed_function_count()
 
     #
     # Public methods
     #
 
     def refresh(self) -> None:
-        if self.function_manager is None:
+        fm = self.function_manager
+        if fm is None:
             return
-
-        if self._function_count != len(self.function_manager):
-            # the number of functions has increased - we need to update the table
-            added_funcs, removed_funcs = self._updated_functions(self.function_manager)
-        else:
-            added_funcs, removed_funcs = None, None
-
-        self._table_view.refresh(added_funcs=added_funcs, removed_funcs=removed_funcs)
-        self._function_count = len(self._last_known_func_addrs)
+        changes = fm.changes_since(self._changes_cursor) if self._changes_cursor is not None else None
+        if changes is None:
+            # the function manager's address index was replaced or cleared
+            self.function_manager = fm
+            return
+        added_funcs, removed_funcs, self._changes_cursor = changes
+        self._table_view.refresh(added_funcs=added_funcs, removed_funcs=set(removed_funcs))
         self.update_displayed_function_count()
 
     def show_filter_box(self, prefix: str = "") -> None:
@@ -757,15 +769,6 @@ class QFunctionTable(QWidget):
         layout.setSpacing(0)
 
         self.setLayout(layout)
-
-    def _updated_functions(self, function_manager: FunctionManager) -> tuple[set[int], set[int]]:
-        if len(self._last_known_func_addrs) == len(function_manager.function_addrs_set):
-            return set(), set()
-        new_func_addrs_set = function_manager.function_addrs_set.copy()
-        added = new_func_addrs_set.difference(self._last_known_func_addrs)
-        removed = self._last_known_func_addrs.difference(new_func_addrs_set)
-        self._last_known_func_addrs = new_func_addrs_set
-        return added, removed
 
     #
     # Events

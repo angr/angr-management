@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import angr
+from angr.analyses.cfg.cfb import CFBObjectBatch
 from common import AngrManagementTestCase, test_location
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox
@@ -15,8 +16,11 @@ from PySide6.QtWidgets import QMessageBox
 from angrmanagement.data.jobs import CFGGenerationJob
 from angrmanagement.data.jobs.job import JobState
 from angrmanagement.data.object_container import ObjectContainer
+from angrmanagement.data.tagged_interval_map import TaggedIntervalMap
 from angrmanagement.ui.views import DisassemblyView
 from angrmanagement.ui.widgets.qblock import QLinearBlock
+from angrmanagement.ui.widgets.qfeature_map import FeatureMapItem, _get_tags_for_item
+from angrmanagement.utils import memory as memory_mod
 
 if TYPE_CHECKING:
     from angr.knowledge_base import KnowledgeBase
@@ -251,6 +255,39 @@ class TestLiveViewportUpdates(CfgRecoveryUxTestCase):
         disasm_view._refresh_linear_viewer_on_objects_added([(entry, SimpleNamespace(size=None))])
 
 
+class TestCfbObjectEvents(CfgRecoveryUxTestCase):
+    def test_objects_added_events_match_per_object_callbacks(self):
+        def desc(addr, obj):
+            return addr, type(obj).__name__, obj.size
+
+        delivered = []
+
+        def on_cfb_event(**kwargs):
+            if "objects_added" in kwargs:
+                delivered.extend(desc(a, o) for a, o in kwargs["objects_added"])
+
+        self.cfb_container.am_subscribe(on_cfb_event)
+        try:
+            self.run_cfg_job()
+        finally:
+            self.cfb_container.am_unsubscribe(on_cfb_event)
+
+        # the same recovery outside of angr management, one callback per object
+        proj = angr.Project(self.binary, auto_load_libs=False)
+        expected = []
+        cfb = proj.analyses.CFB(
+            exclude_region_types={"kernel", "tls"}, on_object_added=lambda a, o: expected.append(desc(a, o))
+        )
+        proj.analyses.CFG(
+            progress_callback=lambda *args, **kwargs: None,
+            low_priority=True,
+            cfb=cfb,
+            **CFGGenerationJob.DEFAULT_CFG_ARGS,
+        )
+        assert expected
+        assert delivered == expected
+
+
 class TestBlanketNonOverlap(CfgRecoveryUxTestCase):
     def test_blanket_nonoverlapping_after_completed_recovery(self):
         workspace = self.main.workspace
@@ -441,6 +478,161 @@ class TestAskBeforeNavigating(CfgRecoveryUxTestCase):
         assert questions
         disasm_view = self.disassembly_view()
         assert disasm_view._current_view is disasm_view._linear_viewer
+
+
+class TestFeatureMapLods(CfgRecoveryUxTestCase):
+    @staticmethod
+    def tagged_intervals(objs) -> list[tuple[int, int, int]]:
+        out = []
+        for addr, obj in objs:
+            tags = _get_tags_for_item(obj)
+            if tags is not None and obj.size:
+                out.append((addr, obj.size, tags))
+        return out
+
+    @staticmethod
+    def sequential_maps(item: FeatureMapItem, intervals) -> list[dict[int, int]]:
+        maps = [TaggedIntervalMap(nbits) for nbits in item._nbits_per_lod]
+        for fm in maps:
+            for addr, size, tags in intervals:
+                fm.add(addr, size, tags)
+        return [dict(fm._map) for fm in maps]
+
+    def test_lazy_fine_lods_match_sequential_adds(self):
+        batches = []
+
+        def record(**kwargs):
+            if "objects_added" in kwargs:
+                batches.append(list(kwargs["objects_added"]))
+
+        self.cfb_container.am_subscribe(record)
+        try:
+            self.run_cfg_job()
+        finally:
+            self.cfb_container.am_unsubscribe(record)
+        assert batches
+
+        item = FeatureMapItem(self.instance)
+        try:
+            # replay the recovery's events
+            item._clear_cfb_feature_maps()
+            for batch in batches:
+                item._on_cfb_event(objects_added=batch)
+            expected = self.sequential_maps(item, self.tagged_intervals(o for b in batches for o in b))
+            lazy = item._first_lazy_lod
+            assert item._pending_fine_intervals
+            assert [dict(fm._map) for fm in item._cfb_feature_maps[:lazy]] == expected[:lazy]
+            assert all(not fm._map for fm in item._cfb_feature_maps[lazy:])
+            with item._cfb_feature_maps_lock:
+                assert dict(item._get_feature_map(-1)._map) == expected[-1]
+            assert not item._pending_fine_intervals
+            assert [dict(fm._map) for fm in item._cfb_feature_maps] == expected
+        finally:
+            self.cfb_container.am_unsubscribe(item._on_cfb_event)
+
+    def test_reload_matches_sequential_adds(self):
+        self.run_cfg_job()
+        item = FeatureMapItem(self.instance)  # builds its maps from the final CFB
+        try:
+            expected = self.sequential_maps(item, self.tagged_intervals(self.instance.cfb._blanket.items()))
+            assert expected[-1]
+            assert not item._pending_fine_intervals
+            assert [dict(fm._map) for fm in item._cfb_feature_maps] == expected
+        finally:
+            self.cfb_container.am_unsubscribe(item._on_cfb_event)
+
+
+class TestLazyCfbEvents(CfgRecoveryUxTestCase):
+    """CFB events reach AM as lazy batches; the final CFB is the temporary one, finalized."""
+
+    def test_events_are_read_as_intervals(self):
+        payloads = []
+
+        def record(**kwargs):
+            if "objects_added" in kwargs:
+                payloads.append(kwargs["objects_added"])
+
+        self.cfb_container.am_subscribe(record)
+        try:
+            self.run_cfg_job()
+        finally:
+            self.cfb_container.am_unsubscribe(record)
+        assert payloads and all(isinstance(p, CFBObjectBatch) for p in payloads)
+        # the feature map and the disassembly view read intervals only: no event object was created
+        assert all(not p._chunks for p in payloads)
+        # the feature map asks for blocks and memory data only
+        assert all(any(mask is not None for mask in p._intervals) for p in payloads)
+
+        # feature maps from intervals equal those from the objects
+        item = FeatureMapItem(self.instance)
+        try:
+            item._clear_cfb_feature_maps()
+            for p in payloads:
+                item._on_cfb_event(objects_added=p)
+            with item._cfb_feature_maps_lock:
+                from_intervals = [dict(item._get_feature_map(i)._map) for i in range(len(item._cfb_feature_maps))]
+            item._clear_cfb_feature_maps()
+            for p in payloads:
+                item._on_cfb_event(objects_added=list(p))
+            with item._cfb_feature_maps_lock:
+                from_objects = [dict(item._get_feature_map(i)._map) for i in range(len(item._cfb_feature_maps))]
+            assert from_intervals == from_objects and from_intervals[-1]
+        finally:
+            self.cfb_container.am_unsubscribe(item._on_cfb_event)
+
+    def test_final_cfb_is_finalized_temp(self):
+        temps = []
+        orig = self.main.workspace.analysis_manager._on_cfg_recovery_started
+
+        def started(cfb):
+            temps.append(cfb)
+            orig(cfb)
+
+        self.main.workspace.analysis_manager._on_cfg_recovery_started = started
+        self.run_cfg_job()
+        final = self.cfb_container.am_obj
+        assert temps and final is temps[-1]
+        assert final._on_objects_added_callback is None
+        fresh = self.proj.analyses.CFB(kb=self.kb, exclude_region_types={"kernel", "tls"})
+        assert final.intervals() == fresh.intervals()
+
+    def test_linear_viewer_refresh_uses_spans(self):
+        view = self.disassembly_view()
+        self.run_cfg_job()
+        lv = view._linear_viewer
+        view._current_view = lv
+        calls = []
+        lv.refresh_objects = lambda: calls.append(1)
+        # a batch of store events, as CFG recovery hands them over
+        batches = []
+        self.proj.analyses.CFB(exclude_region_types={"kernel", "tls"}, on_objects_added=batches.append)
+        batch = batches[-1]
+        addr, size, _, _ = next(i for i in batch.intervals() if i[1])
+        batch._intervals.clear()
+        # a visible span triggers a refresh; neither objects nor intervals are created
+        lv.visible_addr_range = lambda: (addr, addr + size)
+        view._refresh_linear_viewer_on_objects_added(batch)
+        assert calls == [1]
+        lv.visible_addr_range = lambda: (0, 1)
+        view._refresh_linear_viewer_on_objects_added(batch)
+        assert calls == [1]
+        assert not batch._intervals and not batch._chunks
+        # plain lists of (addr, obj) still work
+        cfb = self.cfb_container.am_obj
+        lv.visible_addr_range = lambda: (addr, addr + size)
+        view._refresh_linear_viewer_on_objects_added([(addr, cfb[addr])])
+        assert calls == [1, 1]
+
+    def test_release_freed_heap(self):
+        if sys.platform == "linux" and memory_mod.platform.libc_ver()[0] == "glibc":
+            assert memory_mod.release_freed_heap()
+        orig = memory_mod.platform.libc_ver
+        memory_mod.platform.libc_ver = lambda *a, **k: ("musl", "1.2")
+        try:
+            # never loads a libc that may lack malloc_trim
+            assert not memory_mod.release_freed_heap()
+        finally:
+            memory_mod.platform.libc_ver = orig
 
 
 if __name__ == "__main__":

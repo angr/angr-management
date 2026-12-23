@@ -6,6 +6,7 @@ from threading import Lock
 from typing import TYPE_CHECKING
 
 import cle
+from angr.analyses.cfg.cfb import CFBlanket, CFBObjectBatch
 from angr.block import Block
 from angr.knowledge_plugins.cfg import MemoryData, MemoryDataSort
 from PySide6.QtCore import QEvent, QMarginsF, QPoint, QPointF, QRectF, QSize, Qt
@@ -37,20 +38,36 @@ if TYPE_CHECKING:
 log = logging.getLogger(name=__name__)
 
 
+_MEMORY_DATA_TAG_BITS = {
+    MemoryDataSort.String: 2,
+    MemoryDataSort.UnicodeString: 2,
+}
+
+
 def _get_tags_for_item(item) -> int | None:
     """
     Generate bit mask based for the type of item provided, or None if it could not be mapped.
     """
     if isinstance(item, Block):
-        b = 0
-    elif isinstance(item, MemoryData):
-        b = {
-            MemoryDataSort.String: 2,
-            MemoryDataSort.UnicodeString: 2,
-        }.get(item.sort, 1)
-    else:
-        return None
-    return 1 << b
+        return 1
+    if isinstance(item, MemoryData):
+        return 1 << _MEMORY_DATA_TAG_BITS.get(item.sort, 1)
+    return None
+
+
+# the CFBlanket classes that have feature-map tags (see _get_tags_for_class)
+_FEATURE_MAP_CLASSES = (CFBlanket.CLASS_BLOCK, CFBlanket.CLASS_MD)
+
+
+def _get_tags_for_class(cls: int, sort: str | None) -> int | None:
+    """
+    _get_tags_for_item for an item that CFBlanket.intervals() describes by class and MemoryData sort.
+    """
+    if cls == CFBlanket.CLASS_BLOCK:
+        return 1
+    if cls == CFBlanket.CLASS_MD:
+        return 1 << _MEMORY_DATA_TAG_BITS.get(sort, 1)
+    return None
 
 
 def _get_feature_tag_colors() -> list[QColor]:
@@ -109,6 +126,8 @@ class FeatureMapItem(QGraphicsItem):
 
     ZVALUE_HOVER = 1
     ZVALUE_CURSOR = 2
+    # bound on the lazy-LOD queue; beyond it the queue is applied right away
+    MAX_PENDING_FINE_INTERVALS = 1 << 20
 
     def __init__(self, instance: Instance, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -144,7 +163,11 @@ class FeatureMapItem(QGraphicsItem):
         self._refresh_palette()
 
         self._nbits_per_lod: list[int] = [13, 12, 8, 6, 4, 0]
+        # LODs at or after this index are updated lazily during CFG recovery
+        self._first_lazy_lod: int = next(i for i, nbits in enumerate(self._nbits_per_lod) if nbits <= 4)
         self._cfb_feature_maps: list[TaggedIntervalMap]
+        # coalesced intervals not yet added to the lazy LODs
+        self._pending_fine_intervals: list[tuple[int, int, int]] = []
         self._cfb_feature_maps_lock: Lock = Lock()
         self._clear_cfb_feature_maps()
 
@@ -201,15 +224,30 @@ class FeatureMapItem(QGraphicsItem):
     def _on_cfb_event(self, **kwargs) -> None:
         if "objects_added" in kwargs:  # Called by task thread
             objs = kwargs.get("objects_added")
-            added = False
-            with self._cfb_feature_maps_lock:
+            intervals = []
+            if isinstance(objs, CFBObjectBatch):
+                # without creating the objects
+                for addr, size, cls, sort in objs.intervals(classes=_FEATURE_MAP_CLASSES):
+                    tags = _get_tags_for_class(cls, sort)
+                    if tags is None or size is None:
+                        continue
+                    intervals.append((addr, size, tags))
+            else:
                 for addr, item in objs:
                     tags = _get_tags_for_item(item)
                     if tags is None or item.size is None:
                         continue
-                    for fm in self._cfb_feature_maps:
-                        fm.add(addr, item.size, tags)
-                    added = True
+                    intervals.append((addr, item.size, tags))
+            added = bool(intervals)
+            if added:
+                # coalescing at full resolution first leaves every LOD's result unchanged
+                pieces = TaggedIntervalMap.coalesce(intervals)
+                with self._cfb_feature_maps_lock:
+                    for fm in self._cfb_feature_maps[: self._first_lazy_lod]:
+                        fm.add_many(pieces)
+                    self._pending_fine_intervals.extend(pieces)
+                    if len(self._pending_fine_intervals) > self.MAX_PENDING_FINE_INTERVALS:
+                        self._flush_pending_fine_lods()
 
             if (
                 added
@@ -223,6 +261,27 @@ class FeatureMapItem(QGraphicsItem):
 
     def _clear_cfb_feature_maps(self) -> None:
         self._cfb_feature_maps = [TaggedIntervalMap(nbits) for nbits in self._nbits_per_lod]
+        self._pending_fine_intervals = []
+
+    def _flush_pending_fine_lods(self) -> None:
+        """
+        Add the queued intervals to the lazy LODs. The caller holds _cfb_feature_maps_lock.
+        """
+        if self._pending_fine_intervals:
+            pending = self._pending_fine_intervals
+            self._pending_fine_intervals = []
+            for fm in self._cfb_feature_maps[self._first_lazy_lod :]:
+                fm.add_many(pending)
+
+    def _get_feature_map(self, lod: int) -> TaggedIntervalMap:
+        """
+        Feature map of the given LOD, with queued intervals applied. The caller holds _cfb_feature_maps_lock.
+        """
+        if lod < 0:
+            lod += len(self._cfb_feature_maps)
+        if lod >= self._first_lazy_lod:
+            self._flush_pending_fine_lods()
+        return self._cfb_feature_maps[lod]
 
     def _build_cfb_feature_maps(self) -> None:
         if self.instance.cfb.am_none:
@@ -230,36 +289,29 @@ class FeatureMapItem(QGraphicsItem):
 
         self._clear_cfb_feature_maps()
 
-        num_items = 0
+        intervals = []
         time_start = time.time()
-        try:
-            for addr, item in self.instance.cfb._blanket.items():  # FIXME: Don't access protected member of CFB
-                if not getattr(item, "size", None):
-                    continue
-                tags = _get_tags_for_item(item)
-                if tags is None:
-                    continue
-                self._cfb_feature_maps[-1].add(addr, item.size, tags)
-                num_items += 1
-        except (RuntimeError, KeyError, IndexError):
-            # the CFB may be mutated by the CFG recovery job thread while we iterate over it; keep what we have
-            # collected so far - a following objects_added event will repaint
-            pass
+        # one atomic read, safe while the CFG recovery job thread adds objects
+        for addr, size, cls, sort in self.instance.cfb.intervals(classes=_FEATURE_MAP_CLASSES):
+            tags = _get_tags_for_class(cls, sort)
+            if tags is None or not size:
+                continue
+            intervals.append((addr, size, tags))
+        self._cfb_feature_maps[-1].add_many(intervals)
         time_end = time.time()
         log.debug(
             "Reduced %d items in CFB to %d in %.4f s",
-            num_items,
+            len(intervals),
             len(self._cfb_feature_maps[-1]._map),
             time_end - time_start,
         )
 
+        # each coarser LOD from the next finer one
         for i in range(len(self._cfb_feature_maps) - 2, -1, -1):
             time_start = time.time()
             fm_in = self._cfb_feature_maps[i + 1]
             fm_out = self._cfb_feature_maps[i]
-            for addr, size, tags in fm_in.irange():
-                if tags != 0:
-                    fm_out.add(addr, size, tags)
+            fm_out.add_many((addr, size, tags) for addr, size, tags in fm_in.irange() if tags != 0)
             time_end = time.time()
             log.debug(
                 "%d bit fm: Reduced %d items to %d in %.4f s",
@@ -434,7 +486,7 @@ class FeatureMapItem(QGraphicsItem):
             item_count_in_region = 0
 
             with self._cfb_feature_maps_lock:
-                to_draw = list(self._cfb_feature_maps[lod].irange(min_obj_addr, max_obj_addr))
+                to_draw = list(self._get_feature_map(lod).irange(min_obj_addr, max_obj_addr))
 
             for addr, size, tags in to_draw:
                 if not size or not tags:
