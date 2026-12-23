@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import weakref
 from datetime import datetime
 from logging.handlers import QueueHandler, QueueListener
 from multiprocessing import Queue
@@ -59,17 +60,25 @@ class LogRecord:
 
 class LogDumpHandler(logging.Handler):
     """
-    Dumps log messages.
+    Dumps log messages into every live instance. Instances are referenced weakly so that logging does not keep them
+    alive.
     """
 
-    def __init__(self, instance: Instance, level=logging.NOTSET) -> None:
+    def __init__(self, level=logging.NOTSET) -> None:
         super().__init__(level=level)
-        self.instance = instance
+        self._instances: list[weakref.ref[Instance]] = []
+
+    def add_instance(self, instance: Instance) -> None:
+        # Replace the list instead of mutating it: emit() iterates it on the listener thread
+        self._instances = [ref for ref in self._instances if ref() is not None] + [weakref.ref(instance)]
 
     def emit(self, record: logging.LogRecord) -> None:
         log_record = LogRecord(record.levelno, record.created, record.name, self.format(record))
-        self.instance.log.append(log_record)
-        self.instance.log.am_event(log_record=log_record)
+        for ref in self._instances:
+            instance = ref()
+            if instance is not None:
+                instance.log.append(log_record)
+                instance.log.am_event(log_record=log_record)
 
 
 class AMQueueHandler(QueueHandler):
@@ -89,15 +98,30 @@ def install_queue_handler(queue: Queue) -> None:
         logging.root.handlers.insert(0, AMQueueHandler(queue))
 
 
-def initialize(level=logging.NOTSET) -> None:
+_dump_handler: LogDumpHandler | None = None
+
+
+def _start_listener() -> LogDumpHandler:
     """
-    Installs a LogDumpHandler and sets up forwarding from other processes to this one
+    Sets up forwarding from this and other processes to a new LogDumpHandler
     """
     queue = Queue()
     # Install queue handlers to the current process and all future subprocesses
     Initializer.get().register(install_queue_handler, queue)
     install_queue_handler(queue)
     # Install a listener which forwards log records to the LogDumpHandler
-    listener = QueueListener(queue, LogDumpHandler(level))
+    handler = LogDumpHandler()
+    listener = QueueListener(queue, handler)
     atexit.register(listener.stop)
     listener.start()
+    return handler
+
+
+def initialize(instance: Instance) -> None:
+    """
+    Forwards log records to the given instance. The listener is shared by all instances and started on first use.
+    """
+    global _dump_handler  # pylint:disable=global-statement
+    if _dump_handler is None:
+        _dump_handler = _start_listener()
+    _dump_handler.add_instance(instance)
