@@ -14,10 +14,11 @@ class PrototypeFindingJob(InstanceJob):
         super().__init__("Function prototype finding", instance, on_finish=on_finish)
 
     def run(self, ctx: JobContext) -> None:
-        func_count = len(self.instance.kb.functions)
-        for i, func in enumerate(self.instance.kb.functions.values()):
-            if func.is_simprocedure or func.is_plt:
-                func.find_declaration()
+        functions = self.instance.kb.functions
+        func_count = len(functions)
+        for i, addr in enumerate(functions):
+            if functions.is_simprocedure_cached(addr) or functions.is_plt_cached(addr):
+                functions.get_by_addr(addr).find_declaration()
 
             percentage = i / func_count * 100
             ctx.set_progress(percentage)

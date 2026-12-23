@@ -76,6 +76,30 @@ class TestAnalysisManager(AngrManagementTestCase):
             VariableRecoveryJob,
         ]
 
+    def test_prototype_finding_selects_plt_and_simprocedure_functions(self):
+        from angr.knowledge_plugins.functions import Function  # pylint:disable=import-outside-toplevel
+
+        found: list[int] = []
+        find_declaration = Function.find_declaration
+
+        def recording_find_declaration(func: Function, *args, **kwargs) -> bool:
+            assert not func.read_only
+            found.append(func.addr)
+            return find_declaration(func, *args, **kwargs)
+
+        def config_analysis(conf: AnalysesConfiguration):
+            for analysis in conf.analyses:
+                analysis.enabled = analysis.name in ("cfg", "flirt")
+
+        with patch.object(Function, "find_declaration", recording_find_declaration):
+            jobs = self.common(config_analysis)
+        assert [type(j) for j in jobs] == [CFGGenerationJob, FlirtSignatureRecognitionJob, PrototypeFindingJob]
+        functions = self.main.workspace.main_instance.kb.functions
+        expected = [func.addr for func in functions.values() if func.is_simprocedure or func.is_plt]
+        assert expected
+        assert found == expected
+        assert any(functions[addr].prototype is not None for addr in expected)
+
     def test_go_globals_recovery_on_go_binary(self):
         """The Go job is on by default only for Go binaries and fills kb.go_globals in the background."""
         progress = []
