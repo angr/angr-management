@@ -3,7 +3,7 @@ from __future__ import annotations
 import string
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QLineF, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication,
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 if TYPE_CHECKING:
-    from PySide6.QtCore import QAbstractItemModel
+    from PySide6.QtCore import QAbstractItemModel, QModelIndex, QRect
     from PySide6.QtGui import QContextMenuEvent, QKeyEvent, QMouseEvent
 
 
@@ -131,6 +131,8 @@ class QFastTableView(QWidget):
 
     DEFAULT_ROW_HEIGHT = 24
     CELL_PADDING = 4
+    # The maximum number of entries in each cache of Qt objects for painting.
+    INDEX_CACHE_SIZE = 8192
 
     def __init__(self, parent: QWidget | None = None, header: QHeaderView | None = None) -> None:
         super().__init__(parent)
@@ -144,6 +146,11 @@ class QFastTableView(QWidget):
         self._selected_rows: set[int] = set()
         self._current_row: int | None = None
         self._anchor_row: int | None = None
+
+        # The model index of each painted (row, column)
+        self._index_cache: dict[tuple[int, int], QModelIndex] = {}
+        # The checkbox rectangle at each painted (x, y)
+        self._checkbox_boxes: dict[tuple[float, float], QRect] = {}
 
         self._header = header if header is not None else QHeaderView(Qt.Orientation.Horizontal, self)
         self._header.setSectionsClickable(True)
@@ -182,6 +189,7 @@ class QFastTableView(QWidget):
 
     def setModel(self, model: QAbstractItemModel | None) -> None:
         self._model = model
+        self._index_cache.clear()
         self._header.setModel(model)
 
         if model is not None:
@@ -295,13 +303,15 @@ class QFastTableView(QWidget):
             return
 
         # figure out which columns are (at least partially) visible
+        exposed_left = exposed.left()
+        exposed_right = exposed.right()
         visible_cols: list[tuple[int, float, float]] = []
         for logical in range(col_count):
             if self._header.isSectionHidden(logical):
                 continue
             x = self._header.sectionPosition(logical)
             w = self._header.sectionSize(logical)
-            if w <= 0 or x + w < exposed.left() or x > exposed.right():
+            if w <= 0 or x + w < exposed_left or x > exposed_right:
                 continue
             visible_cols.append((logical, float(x), float(w)))
         if not visible_cols:
@@ -313,72 +323,125 @@ class QFastTableView(QWidget):
         default_text = palette.color(QPalette.ColorRole.Text)
         grid_color = QColor(palette.color(QPalette.ColorRole.Mid))
         grid_color.setAlpha(90)
+        grid_pen = QPen(grid_color)
         style = QApplication.style()
+        default_font = self.font()
+        default_alignment = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        indicator_w = style.pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth)
+        indicator_h = style.pixelMetric(QStyle.PixelMetric.PM_IndicatorHeight)
+        checked_state = QStyle.StateFlag.State_Enabled | QStyle.StateFlag.State_On
+        unchecked_state = QStyle.StateFlag.State_Enabled | QStyle.StateFlag.State_Off
+        padding = self.CELL_PADDING
+        data = model.data
+        selected_rows = self._selected_rows
+        grid_enabled = self._grid_enabled
+        indexes = self._index_cache
+        if len(indexes) > self.INDEX_CACHE_SIZE:
+            indexes.clear()
+
+        # The destruction of a temporary Qt object releases the GIL, and the GUI thread may wait for a busy job thread
+        # to get the GIL back. We reuse the following Qt objects for all cells.
+        rect = QRectF()
+        grid_line = QLineF()
+        checkbox = QStyleOptionButton()
+        checkbox.palette = palette
+        # The pen color and the brush of each foreground and background value. The value is stored to keep its id.
+        pen_colors: dict[int, tuple[object, QColor]] = {}
+        brushes: dict[int, tuple[object, QBrush]] = {}
+        font = None
+        font_metrics = None
 
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
 
         for row in range(first_row, last_row + 1):
             y = row * row_h
-            selected = row in self._selected_rows
+            selected = row in selected_rows
 
             if selected:
-                painter.fillRect(QRectF(exposed.left(), y, exposed.width(), row_h), highlight)
+                rect.setRect(exposed_left, y, exposed.width(), row_h)
+                painter.fillRect(rect, highlight)
 
             for logical, x, w in visible_cols:
-                index = model.index(row, logical)
-                cell_rect = QRectF(x, y, w, row_h)
+                index = indexes.get((row, logical))
+                if index is None:
+                    index = indexes[(row, logical)] = model.index(row, logical)
 
-                text = model.data(index, Qt.ItemDataRole.DisplayRole)
+                text = data(index, Qt.ItemDataRole.DisplayRole)
                 has_text = text is not None and text != ""
-                check_state = model.data(index, Qt.ItemDataRole.CheckStateRole)
+                check_state = data(index, Qt.ItemDataRole.CheckStateRole)
 
                 if not selected:
-                    bg = model.data(index, Qt.ItemDataRole.BackgroundRole)
+                    bg = data(index, Qt.ItemDataRole.BackgroundRole)
                     if bg is not None:
-                        brush = bg if isinstance(bg, QBrush) else QBrush(QColor(bg))
+                        if isinstance(bg, QBrush):
+                            brush = bg
+                        else:
+                            cached_brush = brushes.get(id(bg))
+                            if cached_brush is None:
+                                cached_brush = brushes[id(bg)] = (bg, QBrush(QColor(bg)))
+                            brush = cached_brush[1]
                         if brush.style() != Qt.BrushStyle.NoBrush:
-                            painter.fillRect(cell_rect, brush)
+                            rect.setRect(x, y, w, row_h)
+                            painter.fillRect(rect, brush)
 
-                text_left = x + self.CELL_PADDING
+                text_left = x + padding
                 if check_state is not None:
-                    box = self._checkbox_rect(cell_rect, centered=not has_text)
-                    self._draw_checkbox(painter, style, box, check_state, palette)
+                    box_y = y + row_h / 2 - indicator_h / 2
+                    box_x = x + padding if has_text else x + w / 2 - indicator_w / 2
+                    box = self._checkbox_boxes.get((box_x, box_y))
+                    if box is None:
+                        if len(self._checkbox_boxes) > self.INDEX_CACHE_SIZE:
+                            self._checkbox_boxes.clear()
+                        box = self._checkbox_boxes[(box_x, box_y)] = QRectF(
+                            box_x, box_y, indicator_w, indicator_h
+                        ).toRect()
+                    checkbox.rect = box
+                    if Qt.CheckState(check_state) == Qt.CheckState.Checked:
+                        checkbox.state = checked_state
+                    else:
+                        checkbox.state = unchecked_state
+                    style.drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorCheckBox, checkbox, painter)
                     if has_text:
-                        text_left = box.right() + self.CELL_PADDING
+                        text_left = box_x + indicator_w + padding
 
                 if has_text:
-                    font = model.data(index, Qt.ItemDataRole.FontRole)
-                    painter.setFont(font if font is not None else self.font())
+                    cell_font = data(index, Qt.ItemDataRole.FontRole)
+                    if cell_font is None:
+                        cell_font = default_font
+                    if cell_font is not font:
+                        font = cell_font
+                        painter.setFont(font)
+                        font_metrics = painter.fontMetrics()
 
                     if selected:
                         pen_color = highlight_text
                     else:
-                        fg = model.data(index, Qt.ItemDataRole.ForegroundRole)
+                        fg = data(index, Qt.ItemDataRole.ForegroundRole)
                         if fg is None:
                             pen_color = default_text
-                        elif isinstance(fg, QBrush):
-                            pen_color = fg.color()
                         else:
-                            pen_color = QColor(fg)
-                    painter.setPen(QPen(pen_color))
+                            cached_color = pen_colors.get(id(fg))
+                            if cached_color is None:
+                                color = fg.color() if isinstance(fg, QBrush) else QColor(fg)
+                                cached_color = pen_colors[id(fg)] = (fg, color)
+                            pen_color = cached_color[1]
+                    painter.setPen(pen_color)
 
-                    align = model.data(index, Qt.ItemDataRole.TextAlignmentRole)
-                    alignment = (
-                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-                        if align is None
-                        else Qt.AlignmentFlag(align)
-                    )
+                    align = data(index, Qt.ItemDataRole.TextAlignmentRole)
+                    alignment = default_alignment if align is None else int(Qt.AlignmentFlag(align))
 
-                    text_width = x + w - text_left - self.CELL_PADDING
+                    text_width = x + w - text_left - padding
                     if text_width > 0:
-                        fm = painter.fontMetrics()
-                        elided = fm.elidedText(str(text), Qt.TextElideMode.ElideRight, int(text_width))
-                        painter.drawText(QRectF(text_left, y, text_width, row_h), int(alignment), elided)
+                        assert font_metrics is not None
+                        elided = font_metrics.elidedText(str(text), Qt.TextElideMode.ElideRight, int(text_width))
+                        rect.setRect(text_left, y, text_width, row_h)
+                        painter.drawText(rect, alignment, elided)
 
-            if self._grid_enabled:
-                painter.setPen(QPen(grid_color))
+            if grid_enabled:
+                painter.setPen(grid_pen)
                 line_y = y + row_h - 1
-                painter.drawLine(QPointF(exposed.left(), line_y), QPointF(exposed.right(), line_y))
+                grid_line.setLine(exposed_left, line_y, exposed_right, line_y)
+                painter.drawLine(grid_line)
 
     def _checkbox_rect(self, cell_rect: QRectF, *, centered: bool) -> QRectF:
         style = QApplication.style()
@@ -387,18 +450,6 @@ class QFastTableView(QWidget):
         cy = cell_rect.center().y() - h / 2
         cx = cell_rect.center().x() - w / 2 if centered else cell_rect.left() + self.CELL_PADDING
         return QRectF(cx, cy, w, h)
-
-    @staticmethod
-    def _draw_checkbox(painter: QPainter, style, box: QRectF, check_state, palette) -> None:
-        opt = QStyleOptionButton()
-        opt.rect = box.toRect()
-        opt.palette = palette
-        opt.state = QStyle.StateFlag.State_Enabled
-        if Qt.CheckState(check_state) == Qt.CheckState.Checked:
-            opt.state |= QStyle.StateFlag.State_On
-        else:
-            opt.state |= QStyle.StateFlag.State_Off
-        style.drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorCheckBox, opt, painter)
 
     #
     # Coordinate helpers
@@ -582,6 +633,7 @@ class QFastTableView(QWidget):
         self._model.sort(logical, order)
 
     def _on_layout_changed(self, *args) -> None:  # pylint:disable=unused-argument
+        self._index_cache.clear()
         rc = self.row_count()
         self._selected_rows = {r for r in self._selected_rows if r < rc}
         if self._current_row is not None and self._current_row >= rc:
@@ -592,6 +644,7 @@ class QFastTableView(QWidget):
         self._request_repaint()
 
     def _on_model_reset(self, *args) -> None:  # pylint:disable=unused-argument
+        self._index_cache.clear()
         self._selected_rows.clear()
         self._current_row = None
         self._anchor_row = None
