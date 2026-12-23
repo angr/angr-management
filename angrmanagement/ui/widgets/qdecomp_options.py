@@ -94,6 +94,8 @@ class QDecompilationOptions(QWidget):
         self._qoptions = []
         self._qoptipasses = []
         self._qpeephole_opts = []
+        # Whether the deferred reload resets values. None when no reload is deferred.
+        self._pending_reload: bool | None = None
 
         self._init_widgets()
 
@@ -102,7 +104,29 @@ class QDecompilationOptions(QWidget):
     def sizeHint(self):  # pylint:disable=no-self-use
         return QSize(400, 400)
 
+    def showEvent(self, event) -> None:
+        self._ensure_loaded()
+        super().showEvent(event)
+
     def reload(self, force: bool = False) -> None:
+        """
+        Rebuild the option tree. All values are reset to their defaults when `force` is True.
+        We defer the rebuild of a hidden widget until the options are shown or read.
+        """
+        self.dirty = True
+        if self.isVisible():
+            self._pending_reload = None
+            self._reload(force)
+        else:
+            self._pending_reload = force or bool(self._pending_reload)
+
+    def _ensure_loaded(self) -> None:
+        if self._pending_reload is not None:
+            force = self._pending_reload
+            self._pending_reload = None
+            self._reload(force)
+
+    def _reload(self, force: bool) -> None:
         if force or self._options is None:
             self._options = self.get_default_options()
 
@@ -133,6 +157,7 @@ class QDecompilationOptions(QWidget):
 
     @property
     def selected_passes(self):
+        self._ensure_loaded()
         selected = []
         for item in self._qoptipasses:
             if item.value:
@@ -141,6 +166,7 @@ class QDecompilationOptions(QWidget):
 
     @property
     def selected_peephole_opts(self):
+        self._ensure_loaded()
         selected = []
         for item in self._qpeephole_opts:
             if item.value:
@@ -149,6 +175,7 @@ class QDecompilationOptions(QWidget):
 
     @property
     def option_and_values(self):
+        self._ensure_loaded()
         return [(item.extra["option"], item.value) for item in self._qoptions]
 
     def get_default_options(self):  # pylint: disable=no-self-use

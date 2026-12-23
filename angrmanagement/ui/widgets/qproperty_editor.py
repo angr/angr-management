@@ -811,5 +811,11 @@ class QPropertyEditor(QWidget):
         self._tree_view.setModel(self._proxy_model)
         self._tree_view.selectionModel().currentChanged.connect(self._on_item_selected)
         self._tree_view.setIndentation(0)
-        self._tree_view.expandAll()
+        # expandAll() emits expanded() for every row, so we save the expansion state once afterwards
+        self._updating_expansion = True
+        try:
+            self._tree_view.expandAll()
+        finally:
+            self._updating_expansion = False
+        self._save_expansion_state()
         self._tree_view.setColumnWidth(0, 300)

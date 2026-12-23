@@ -248,6 +248,22 @@ class TestQPropertyEditor(AngrManagementTestCase):
         assert initially_visible == self._get_visible_props()
         w()
 
+    def test_set_model_saves_expansion_state_once(self):
+        saves = 0
+        save = self.tree_view._save_expansion_state
+
+        def counting_save():
+            nonlocal saves
+            saves += 1
+            save()
+
+        self.tree_view._save_expansion_state = counting_save
+        self.tree_view.setModel(PropertyModel(self.root))
+        assert saves == 1
+        # every row is expanded and remembered
+        assert set(self._iter_props(self.root)) <= self.tree_view._expansion_preference
+        assert self._get_visible_props() == set(self._iter_props(self.root))
+
     # FIXME: Test Color
     # FIXME: Test Int
     # FIXME: Test Float
