@@ -27,7 +27,7 @@ from angrmanagement.ui.toolbars import FunctionTableToolbar
 from angrmanagement.ui.widgets.qfast_table_view import QFastTableView
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
 
     import PySide6
     import PySide6.QtCore
@@ -176,9 +176,13 @@ class QFunctionTableModel(QAbstractTableModel):
             ):
                 # incremental filtering
                 base_func_list = self._func_list
-            self._func_list = [
-                func for func in base_func_list if self._func_visible(func, keyword, show_alignment, extra_columns)
-            ]
+            if keyword:
+                self._func_list = [
+                    func for func in base_func_list if self._func_visible(func, keyword, show_alignment, extra_columns)
+                ]
+            else:
+                # `show_alignment` is False here, so we only hide alignment functions
+                self._func_list = [func for func in base_func_list if not func.is_alignment]
 
         self._last_filter_keyword = keyword
         self._last_show_alignment = show_alignment
@@ -643,6 +647,9 @@ class QFunctionTable(QWidget):
     Implements a table for listing function details.
     """
 
+    # The maximum number of functions in each step of `load_filter_flags_steps`
+    FILTER_FLAGS_CHUNK = 4000
+
     def __init__(self, parent, instance: Instance, selection_callback=None) -> None:
         super().__init__(parent)
         self.instance = instance
@@ -684,6 +691,18 @@ class QFunctionTable(QWidget):
     #
     # Public methods
     #
+
+    def load_filter_flags_steps(self, functions: FunctionManager) -> Iterator[None]:
+        """
+        Let the function manager cache the alignment flags of functions in steps so that the next reload of the table
+        does not load these flags from storage.
+        """
+        if self._table_view.show_alignment_functions:
+            return
+        for i, addr in enumerate(list(functions)):
+            functions.is_alignment_cached(addr)
+            if i % self.FILTER_FLAGS_CHUNK == self.FILTER_FLAGS_CHUNK - 1:
+                yield
 
     def refresh(self) -> None:
         fm = self.function_manager
