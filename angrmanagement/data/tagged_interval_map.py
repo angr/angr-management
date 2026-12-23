@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from itertools import compress, repeat
+from operator import add, gt, rshift, sub
 from typing import TYPE_CHECKING
 
 from sortedcontainers import SortedDict
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Iterator, Sequence
 
 
 class TaggedIntervalMap:
@@ -134,6 +136,43 @@ class TaggedIntervalMap:
                 cur_tags = new_tags
                 cur_start = pos
         return pieces
+
+    @staticmethod
+    def bin_spans(addrs: Sequence[int], sizes: Sequence[int], nbits: int = 0) -> list[tuple[int, int]]:
+        """
+        Bin the spans [addr, addr + size) to 2^nbits and merge them into sorted, disjoint (addr, size) runs with gaps
+        between them. This equals coalesce() on the spans with one tag value. Every size must be positive.
+        """
+        if not addrs:
+            return []
+        bins = set(map(rshift, addrs, repeat(nbits)))
+        bins.update(map(rshift, map(add, addrs, map(sub, sizes, repeat(1))), repeat(nbits)))
+        ordered = sorted(bins)
+        runs: list[list[int]] = []
+        start = prev = ordered[0]
+        for b in ordered:
+            if b > prev + 1:
+                runs.append([start, prev + 1])
+                start = b
+            prev = b
+        runs.append([start, prev + 1])
+
+        bin_size = 1 << nbits
+        if max(sizes) > bin_size:
+            # a span larger than one bin also covers the bins between its first and its last bin
+            for addr, size in compress(zip(addrs, sizes, strict=True), map(gt, sizes, repeat(bin_size))):
+                runs.append([addr >> nbits, ((addr + size - 1) >> nbits) + 1])
+            runs.sort()
+            merged = [runs[0]]
+            for run in runs[1:]:
+                last = merged[-1]
+                if run[0] <= last[1]:
+                    if run[1] > last[1]:
+                        last[1] = run[1]
+                else:
+                    merged.append(run)
+            runs = merged
+        return [(start << nbits, (end - start) << nbits) for start, end in runs]
 
     def _or_range(self, start: int, end: int, tags: int) -> None:
         """

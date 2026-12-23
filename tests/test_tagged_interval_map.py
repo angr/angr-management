@@ -143,6 +143,22 @@ class TaggedIntervalMapTests(unittest.TestCase):
         im_pieces.add_many(TaggedIntervalMap.coalesce(raw))
         assert im_raw._map == im_pieces._map == {0: 3, 16: 2, 32: 1, 48: 0}
 
+    def test_bin_spans_matches_coalesce(self):
+        assert TaggedIntervalMap.bin_spans((), ()) == []
+        assert TaggedIntervalMap.bin_spans((10, 0, 40), (5, 10, 1)) == [(0, 15), (40, 1)]
+        # a span larger than one bin covers the bins in between
+        assert TaggedIntervalMap.bin_spans((3, 100), (40, 1), 4) == [(0, 48), (96, 16)]
+        rng = random.Random(7)
+        for nbits in (0, 2, 4, 8):
+            for _ in range(100):
+                spans = [
+                    (rng.randrange(5000), rng.choice([1, 1, 2, 7, 16, 64, 65, 300, 2000]))
+                    for _ in range(rng.randint(1, 60))
+                ]
+                addrs, sizes = zip(*spans, strict=True)
+                expected = TaggedIntervalMap.coalesce([(addr, size, 1) for addr, size in spans], nbits)
+                assert TaggedIntervalMap.bin_spans(addrs, sizes, nbits) == [(addr, size) for addr, size, _ in expected]
+
 
 if __name__ == "__main__":
     unittest.main()
