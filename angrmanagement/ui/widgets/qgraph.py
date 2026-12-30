@@ -3,13 +3,14 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtCore import QEvent, QMarginsF, QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QImage, QMouseEvent, QPainter, QVector2D
+from PySide6.QtGui import QImage, QImageWriter, QMouseEvent, QPainter, QVector2D
 from PySide6.QtWidgets import (
     QApplication,
     QGestureEvent,
     QGraphicsScene,
     QGraphicsSceneMouseEvent,
     QGraphicsView,
+    QMessageBox,
     QPinchGesture,
     QStyleOptionGraphicsItem,
 )
@@ -88,13 +89,16 @@ class QSaveableGraphicsView(QBaseGraphicsView):
         # draw the image
         self.scene().setSceneRect(imgRect)
         self.scene().render(painter)
-        image.save(path)
 
         # cleanup
         painter.end()
 
         # restore the old scene rect
         self.scene().setSceneRect(oldRect)
+
+        writer = QImageWriter(path)
+        if not writer.write(image):
+            QMessageBox.warning(self, "Failed to save graph image", writer.errorString())
 
 
 class QZoomableDraggableGraphicsView(QSaveableGraphicsView):
