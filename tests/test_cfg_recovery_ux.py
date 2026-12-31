@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import angr
 from angr.analyses.cfg.cfb import CFBObjectBatch
+from angr.knowledge_plugins.cfg import MemoryData, MemoryDataSort
 from common import AngrManagementTestCase, test_location
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox
@@ -491,14 +492,31 @@ class TestFeatureMapLods(CfgRecoveryUxTestCase):
         return out
 
     @staticmethod
-    def sequential_maps(item: FeatureMapItem, intervals) -> list[dict[int, int]]:
+    def sequential_maps(item: FeatureMapItem, intervals) -> list[TaggedIntervalMap]:
         maps = [TaggedIntervalMap(nbits) for nbits in item._nbits_per_lod]
         for fm in maps:
             for addr, size, tags in intervals:
                 fm.add(addr, size, tags)
-        return [dict(fm._map) for fm in maps]
+        return maps
 
-    def test_lazy_fine_lods_match_sequential_adds(self):
+    @staticmethod
+    def clipped(pieces, lo: int, hi: int) -> list[tuple[int, int, int]]:
+        out = []
+        for addr, size, tags in pieces:
+            start, end = max(addr, lo), min(addr + size, hi + 1)
+            if tags and start < end:
+                out.append((start, end - start, tags))
+        return out
+
+    def final_cfb_item(self) -> tuple[FeatureMapItem, list[TaggedIntervalMap]]:
+        self.run_cfg_job()
+        item = FeatureMapItem(self.instance)  # builds its maps from the final CFB
+        self.addCleanup(self.cfb_container.am_unsubscribe, item._on_cfb_event)
+        expected = self.sequential_maps(item, self.tagged_intervals(self.instance.cfb._blanket.items()))
+        assert expected[-1]._map
+        return item, expected
+
+    def test_event_maps_match_sequential_adds(self):
         batches = []
 
         def record(**kwargs):
@@ -520,26 +538,93 @@ class TestFeatureMapLods(CfgRecoveryUxTestCase):
                 item._on_cfb_event(objects_added=batch)
             expected = self.sequential_maps(item, self.tagged_intervals(o for b in batches for o in b))
             lazy = item._first_lazy_lod
-            assert item._pending_fine_intervals
-            assert [dict(fm._map) for fm in item._cfb_feature_maps[:lazy]] == expected[:lazy]
-            assert all(not fm._map for fm in item._cfb_feature_maps[lazy:])
-            with item._cfb_feature_maps_lock:
-                assert dict(item._get_feature_map(-1)._map) == expected[-1]
-            assert not item._pending_fine_intervals
-            assert [dict(fm._map) for fm in item._cfb_feature_maps] == expected
+            assert len(item._cfb_feature_maps) == lazy
+            assert [dict(fm._map) for fm in item._cfb_feature_maps] == [dict(fm._map) for fm in expected[:lazy]]
         finally:
             self.cfb_container.am_unsubscribe(item._on_cfb_event)
 
     def test_reload_matches_sequential_adds(self):
-        self.run_cfg_job()
-        item = FeatureMapItem(self.instance)  # builds its maps from the final CFB
-        try:
-            expected = self.sequential_maps(item, self.tagged_intervals(self.instance.cfb._blanket.items()))
-            assert expected[-1]
-            assert not item._pending_fine_intervals
-            assert [dict(fm._map) for fm in item._cfb_feature_maps] == expected
-        finally:
-            self.cfb_container.am_unsubscribe(item._on_cfb_event)
+        item, expected = self.final_cfb_item()
+        lazy = item._first_lazy_lod
+        assert [dict(fm._map) for fm in item._cfb_feature_maps] == [dict(fm._map) for fm in expected[:lazy]]
+
+    def test_lazy_lods_match_sequential_adds(self):
+        item, expected = self.final_cfb_item()
+        addrs = [addr for addr, _, _ in self.tagged_intervals(self.instance.cfb._blanket.items())]
+        lo_all, hi_all = min(expected[-1]._map), max(expected[-1]._map)
+        # the whole address space, a range that starts and ends inside objects, and a range of one byte
+        ranges = [(lo_all, hi_all), (addrs[len(addrs) // 3] + 1, addrs[2 * len(addrs) // 3] + 1), (addrs[5], addrs[5])]
+        for lod in range(item._first_lazy_lod, len(item._nbits_per_lod)):
+            for lo, hi in ranges:
+                got = self.clipped(item._lazy_lod_pieces(lod, lo, hi), lo, hi)
+                assert got == self.clipped(expected[lod].irange(lo, hi), lo, hi)
+                assert got
+
+    def test_lazy_lods_include_long_objects(self):
+        item, expected = self.final_cfb_item()
+        # an object that starts far before the painted range and overlaps it
+        size = item.LONG_OBJECT_SIZE * 3
+        addr = max(expected[-1]._map) + 0x10000
+        md = MemoryData(addr, size, MemoryDataSort.String)
+        item._on_cfb_event(objects_added=[(addr, md)])
+        lo, hi = addr + size - 0x100, addr + size + 0x100
+        for lod in range(item._first_lazy_lod, len(item._nbits_per_lod)):
+            expected[lod].add(addr, size, _get_tags_for_item(md))
+            got = self.clipped(item._lazy_lod_pieces(lod, lo, hi), lo, hi)
+            assert got == self.clipped(expected[lod].irange(lo, hi), lo, hi)
+            assert got
+
+    def test_background_rebuild_matches_sequential_adds(self):
+        item, expected = self.final_cfb_item()
+        lazy = item._first_lazy_lod
+        item.REBUILD_SYNC_BUDGET = 0
+        item.REBUILD_WINDOW = 0x100
+        item._clear_cfb_feature_maps()
+        item.reload()
+        assert item._rebuild_thread is not None
+        item.wait_for_rebuild()
+        assert item._rebuild_backlog is None
+        assert [dict(fm._map) for fm in item._cfb_feature_maps] == [dict(fm._map) for fm in expected[:lazy]]
+
+    def test_rebuild_keeps_objects_added_meanwhile(self):
+        item, expected = self.final_cfb_item()
+        lazy = item._first_lazy_lod
+        cfb = self.cfb_container.am_obj
+        old_maps = item._cfb_feature_maps
+        item.REBUILD_SYNC_BUDGET = 0
+        item.REBUILD_WINDOW = 0x100
+        # a rebuild that we step by hand
+        with item._cfb_feature_maps_lock:
+            item._rebuild_id += 1
+            item._rebuild_backlog = []
+        steps = item._rebuild_steps(cfb, item._rebuild_id)
+        next(steps)
+        addr = max(expected[-1]._map) + 0x10000
+        md = MemoryData(addr, 0x40, MemoryDataSort.String)
+        item._on_cfb_event(objects_added=[(addr, md)])
+        # the old maps stay in use until the rebuild completes
+        assert item._cfb_feature_maps is old_maps
+        for _ in steps:
+            pass
+        assert item._cfb_feature_maps is not old_maps
+        for fm in expected:
+            fm.add(addr, 0x40, _get_tags_for_item(md))
+        assert [dict(fm._map) for fm in item._cfb_feature_maps] == [dict(fm._map) for fm in expected[:lazy]]
+
+    def test_newer_rebuild_cancels_older_one(self):
+        item, _ = self.final_cfb_item()
+        cfb = self.cfb_container.am_obj
+        item.REBUILD_WINDOW = 0x100
+        with item._cfb_feature_maps_lock:
+            item._rebuild_id += 1
+            item._rebuild_backlog = []
+        steps = item._rebuild_steps(cfb, item._rebuild_id)
+        next(steps)
+        item.reload()
+        item.wait_for_rebuild()
+        newer_maps = item._cfb_feature_maps
+        assert list(steps) == []
+        assert item._cfb_feature_maps is newer_maps
 
 
 class TestLazyCfbEvents(CfgRecoveryUxTestCase):
@@ -569,13 +654,11 @@ class TestLazyCfbEvents(CfgRecoveryUxTestCase):
             item._clear_cfb_feature_maps()
             for p in payloads:
                 item._on_cfb_event(objects_added=p)
-            with item._cfb_feature_maps_lock:
-                from_intervals = [dict(item._get_feature_map(i)._map) for i in range(len(item._cfb_feature_maps))]
+            from_intervals = [dict(fm._map) for fm in item._cfb_feature_maps]
             item._clear_cfb_feature_maps()
             for p in payloads:
                 item._on_cfb_event(objects_added=list(p))
-            with item._cfb_feature_maps_lock:
-                from_objects = [dict(item._get_feature_map(i)._map) for i in range(len(item._cfb_feature_maps))]
+            from_objects = [dict(fm._map) for fm in item._cfb_feature_maps]
             assert from_intervals == from_objects and from_intervals[-1]
         finally:
             self.cfb_container.am_unsubscribe(item._on_cfb_event)
