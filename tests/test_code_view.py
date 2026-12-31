@@ -52,6 +52,33 @@ class TestCodeView(ProjectOpenTestCase):
         del self.code_view
         super().tearDown()
 
+    def test_hidden_options_reload_is_deferred(self):
+        options = self.code_view._options
+        assert not options.isVisible()
+        reloads = 0
+        reload_options = options._reload_options
+
+        def counting_reload(reset_values: bool = False) -> None:
+            nonlocal reloads
+            reloads += 1
+            reload_options(reset_values)
+
+        options._reload_options = counting_reload
+        options.dirty = False
+        for _ in range(3):
+            self.code_view.reload()
+        assert reloads == 0
+        assert options.dirty
+
+        # reading the options runs the deferred reload once, with default values
+        values = options.option_and_values
+        assert reloads == 1
+        assert values
+        assert all(value == option.default_value for option, value in values)
+        assert set(options.selected_passes) == set(options.get_default_passes())
+        assert options.selected_peephole_opts == options.get_default_peephole_opts()
+        assert reloads == 1
+
     def test_popup_jumpto_dialog(self):
         """Test that CodeView.popup_jumpto_dialog() opens JumpTo dialog."""
         self._show_called = False
