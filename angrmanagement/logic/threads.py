@@ -3,6 +3,8 @@ from __future__ import annotations
 import contextlib
 import functools
 import threading
+import time
+from collections import deque
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QCoreApplication, QEvent, QThread
@@ -111,3 +113,36 @@ def gui_thread_schedule_async[T](
 
     with contextlib.suppress(RuntimeError):  # the application is exiting and the main window has been destroyed.
         QCoreApplication.postEvent(GlobalInfo.event_receiver, event)
+
+
+class BatchedGuiCalls[T]:
+    """
+    Calls a function on the GUI thread once for each item that another thread adds. The items that are added within
+    `interval` seconds share one GUI thread event.
+    """
+
+    def __init__(self, func: Callable[[T], None], interval: float = 0.1) -> None:
+        self._func = func
+        self._interval = interval
+        self._items: deque[T] = deque()
+        self._scheduled = False
+        self._last_scheduled = 0.0
+
+    def add(self, item: T) -> None:
+        self._items.append(item)
+        if not self._scheduled and time.monotonic() - self._last_scheduled >= self._interval:
+            self.flush()
+
+    def flush(self) -> None:
+        """
+        Schedule the calls for the items that are not delivered yet.
+        """
+        self._scheduled = True
+        self._last_scheduled = time.monotonic()
+        gui_thread_schedule_async(self._deliver)
+
+    def _deliver(self) -> None:
+        self._scheduled = False
+        items = self._items
+        while items:
+            self._func(items.popleft())

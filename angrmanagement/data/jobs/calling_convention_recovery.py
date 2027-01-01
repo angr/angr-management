@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 from angr.misc.testing import is_testing
 
 from angrmanagement.data.analysis_options import AnalysisConfiguration, BoolAnalysisOption, IntAnalysisOption
-from angrmanagement.logic.threads import gui_thread_schedule_async
+from angrmanagement.logic.threads import BatchedGuiCalls
 
 from .job import InstanceJob
 
@@ -117,7 +117,8 @@ class CallingConventionRecoveryJob(InstanceJob):
     def run(self, ctx: JobContext) -> None:
         self.started = True
 
-        cc_callback = self._cc_callback if self.on_cc_recovered is not None else None
+        recovered = BatchedGuiCalls(self.on_cc_recovered) if self.on_cc_recovered is not None else None
+        cc_callback = recovered.add if recovered is not None else None
 
         # update addrs to prioritize with their callees
         func_addrs_to_prioritize = set()
@@ -141,12 +142,13 @@ class CallingConventionRecoveryJob(InstanceJob):
             auto_start=self.auto_start,
             **self.cc_recovery_args,
         )
-        self.ccc.work()
+        try:
+            self.ccc.work()
+        finally:
+            if recovered is not None:
+                recovered.flush()
 
         self.ccc = None
-
-    def _cc_callback(self, func_addr: int) -> None:
-        gui_thread_schedule_async(self.on_cc_recovered, args=(func_addr,))
 
     def __repr__(self) -> str:
         return "<Calling Convention Recovery Job>"
