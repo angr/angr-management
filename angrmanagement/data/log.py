@@ -45,16 +45,20 @@ class LogRecord:
 
     __slots__ = (
         "level",
-        "timestamp",
+        "created",
         "source",
         "content",
     )
 
     def __init__(self, level, unix_timestamp, source, content) -> None:
-        self.timestamp = LogTimeStamp(unix_timestamp)
+        self.created = unix_timestamp
         self.level = level
         self.source = source
         self.content = content
+
+    @property
+    def timestamp(self) -> LogTimeStamp:
+        return LogTimeStamp(self.created)
 
 
 class LogDumpHandler(logging.Handler):
