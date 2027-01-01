@@ -58,12 +58,17 @@ class ManagementService(rpyc.Service):
             flags["creationflags"] = DETACHED_PROCESS
 
         apppath = app_path(pythonw=False, as_list=True)
-        shell = sys.platform.startswith("win")
         # default to using daemon
         # if the user chooses to use angr URL scheme to load a binary, they are more likely to keep interacting with
         # this binary using angr URL scheme, which requires the angr management instance to run in with-daemon mode.
         subprocess.Popen(
-            apppath + ["-d", bin_path], shell=shell, stdin=None, stdout=None, stderr=None, close_fds=True, **flags
+            # bin_path comes from the client, so it must never be parsed as an option such as --script
+            apppath + ["-d", "--", bin_path],
+            stdin=None,
+            stdout=None,
+            stderr=None,
+            close_fds=True,
+            **flags,
         )
 
     def exposed_jumpto(self, addr: int, symbol, target_id: str) -> None:
@@ -132,7 +137,10 @@ def start_daemon(port: int = DEFAULT_PORT) -> None:
     GlobalInfo.headless_plugin_manager.discover_and_initialize_plugins()
 
     # start the server
-    server = ThreadedServer(ManagementService, port=port, protocol_config={"allow_public_attrs": True})
+    # clients are not authenticated, so only accept connections from this machine
+    server = ThreadedServer(
+        ManagementService, hostname="localhost", port=port, protocol_config={"allow_public_attrs": True}
+    )
     threading.Thread(target=monitor_thread, args=(server,), daemon=True).start()
     server.start()
 
