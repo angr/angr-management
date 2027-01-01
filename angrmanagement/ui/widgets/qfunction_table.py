@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import contextlib
+from array import array
+from collections.abc import Iterable, Iterator, Sequence
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 from angr.analyses.code_tagging import CodeTags
 from angr.rust.utils.demangler import demangle as rust_demangle
@@ -27,8 +29,6 @@ from angrmanagement.ui.toolbars import FunctionTableToolbar
 from angrmanagement.ui.widgets.qfast_table_view import QFastTableView
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
-
     import PySide6
     import PySide6.QtCore
     import PySide6.QtGui
@@ -48,6 +48,12 @@ class FunctionTableEntry:
     def __init__(self, funcman: FunctionManager, addr: int) -> None:
         self._funcman = funcman
         self.addr = addr
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, FunctionTableEntry) and self.addr == other.addr
+
+    def __hash__(self) -> int:
+        return hash(self.addr)
 
     def _meta_func(self) -> Function | None:
         try:
@@ -110,6 +116,41 @@ class FunctionTableEntry:
         return funcman.get_binary_name_cached(addr) or ""
 
 
+class FunctionEntryList(Sequence[FunctionTableEntry]):
+    """
+    A list of function table entries that only stores the addresses of the functions. Each access creates a new entry.
+    """
+
+    __slots__ = ("_funcman", "addrs")
+
+    def __init__(self, funcman: FunctionManager, addrs: Iterable[int] = ()) -> None:
+        self._funcman = funcman
+        self.addrs = array("Q", addrs)
+
+    def __len__(self) -> int:
+        return len(self.addrs)
+
+    @overload
+    def __getitem__(self, index: int) -> FunctionTableEntry: ...
+    @overload
+    def __getitem__(self, index: slice) -> FunctionEntryList: ...
+
+    def __getitem__(self, index: int | slice) -> FunctionTableEntry | FunctionEntryList:
+        if isinstance(index, slice):
+            return FunctionEntryList(self._funcman, self.addrs[index])
+        return FunctionTableEntry(self._funcman, self.addrs[index])
+
+    def __iter__(self) -> Iterator[FunctionTableEntry]:
+        funcman = self._funcman
+        return (FunctionTableEntry(funcman, addr) for addr in self.addrs)
+
+    def select(self, entries: Iterable[FunctionTableEntry]) -> FunctionEntryList:
+        """
+        Make a list of the given entries.
+        """
+        return FunctionEntryList(self._funcman, (e.addr for e in entries))
+
+
 class QFunctionTableModel(QAbstractTableModel):
     """
     The table model for QFunctionTable.
@@ -129,9 +170,9 @@ class QFunctionTableModel(QAbstractTableModel):
         super().__init__()
 
         # _raw_func_list holds every entry; _func_list holds the filtered entries, or None without an active filter
-        self._func_list: list[FunctionTableEntry] | None = None
-        self._raw_func_list: list[FunctionTableEntry] | None = func_list
-        self._raw_addrs: set[int] = {f.addr for f in func_list} if func_list is not None else set()
+        self._func_list: FunctionEntryList | None = None
+        self._raw_func_list: FunctionEntryList | None = func_list
+        self._raw_addrs: set[int] = set(func_list.addrs) if func_list is not None else set()
         self.workspace = workspace
         self.instance = instance
         self.table_view = table_view
@@ -148,16 +189,16 @@ class QFunctionTableModel(QAbstractTableModel):
         return 0
 
     @property
-    def func_list(self) -> list[FunctionTableEntry] | None:
+    def func_list(self) -> FunctionEntryList | None:
         if self._func_list is not None:
             return self._func_list
         return self._raw_func_list
 
     @func_list.setter
-    def func_list(self, v) -> None:
+    def func_list(self, v: FunctionEntryList | None) -> None:
         self._func_list = None
         self._raw_func_list = v
-        self._raw_addrs = {f.addr for f in v} if v is not None else set()
+        self._raw_addrs = set(v.addrs) if v is not None else set()
         self._data_cache.clear()
         self.filter(self.table_view.filter_text, show_alignment=self.table_view.show_alignment_functions)
 
@@ -177,12 +218,12 @@ class QFunctionTableModel(QAbstractTableModel):
                 # incremental filtering
                 base_func_list = self._func_list
             if keyword:
-                self._func_list = [
+                self._func_list = base_func_list.select(
                     func for func in base_func_list if self._func_visible(func, keyword, show_alignment, extra_columns)
-                ]
+                )
             else:
                 # `show_alignment` is False here, so we only hide alignment functions
-                self._func_list = [func for func in base_func_list if not func.is_alignment]
+                self._func_list = base_func_list.select(func for func in base_func_list if not func.is_alignment)
 
         self._last_filter_keyword = keyword
         self._last_show_alignment = show_alignment
@@ -194,13 +235,13 @@ class QFunctionTableModel(QAbstractTableModel):
         entries hidden at load time as added). Only the new entries are matched against the current filter.
         """
         if self._raw_func_list is None:
-            self.func_list = [FunctionTableEntry(self.table_view.function_manager, addr) for addr in addrs]
+            self.func_list = FunctionEntryList(self.table_view.function_manager, addrs)
             return
         funcman = self.table_view.function_manager
         raw_addrs = self._raw_addrs
-        new_entries = [FunctionTableEntry(funcman, addr) for addr in addrs if addr not in raw_addrs]
-        self._raw_func_list.extend(new_entries)
-        raw_addrs.update(f.addr for f in new_entries)
+        new_entries = FunctionEntryList(funcman, (addr for addr in addrs if addr not in raw_addrs))
+        self._raw_func_list.addrs.extend(new_entries.addrs)
+        raw_addrs.update(new_entries.addrs)
 
         keyword = self.table_view.filter_text
         show_alignment = self.table_view.show_alignment_functions
@@ -210,18 +251,18 @@ class QFunctionTableModel(QAbstractTableModel):
             return
         if self._func_list is not None:
             extra_columns = self.workspace.plugins.count_func_columns()
-            self._func_list.extend(
-                f for f in new_entries if self._func_visible(f, keyword, show_alignment, extra_columns)
+            self._func_list.addrs.extend(
+                f.addr for f in new_entries if self._func_visible(f, keyword, show_alignment, extra_columns)
             )
         self._rows_changed()
 
     def remove_functions(self, addrs: set[int]) -> None:
         if self._raw_func_list is None:
             return
-        self._raw_func_list = [f for f in self._raw_func_list if f.addr not in addrs]
+        self._raw_func_list = self._raw_func_list.select(f for f in self._raw_func_list if f.addr not in addrs)
         self._raw_addrs.difference_update(addrs)
         if self._func_list is not None:
-            self._func_list = [f for f in self._func_list if f.addr not in addrs]
+            self._func_list = self._func_list.select(f for f in self._func_list if f.addr not in addrs)
         self._rows_changed()
 
     def _rows_changed(self) -> None:
@@ -342,13 +383,13 @@ class QFunctionTableModel(QAbstractTableModel):
         self.layoutAboutToBeChanged.emit()
         reverse = order == Qt.SortOrder.DescendingOrder
         if self._raw_func_list is not None:
-            self._raw_func_list = sorted(
-                self._raw_func_list, key=lambda f: self._get_column_data(f, column), reverse=reverse
+            self._raw_func_list = self._raw_func_list.select(
+                sorted(self._raw_func_list, key=lambda f: self._get_column_data(f, column), reverse=reverse)
             )
             if self._func_list is not None:
                 # the filtered list follows the order of the raw list
-                visible = {f.addr for f in self._func_list}
-                self._func_list = [f for f in self._raw_func_list if f.addr in visible]
+                visible = set(self._func_list.addrs)
+                self._func_list = self._raw_func_list.select(f for f in self._raw_func_list if f.addr in visible)
         self._data_cache.clear()
         self.layoutChanged.emit()
 
@@ -531,7 +572,7 @@ class QFunctionTableView(QFastTableView):
         self.show_alignment_functions = False
         self.filter_text = ""
         self._functions = None
-        self._model = QFunctionTableModel(self.workspace, self.instance, self, [])
+        self._model = QFunctionTableModel(self.workspace, self.instance, self, None)
 
         self.setModel(self._model)
 
@@ -591,9 +632,9 @@ class QFunctionTableView(QFastTableView):
         """
         if self._functions is None:
             # no function manager (e.g., the project was closed): empty the table
-            self._model.func_list = []
+            self._model.func_list = None
             return
-        self._model.func_list = [FunctionTableEntry(self._functions, addr) for addr in self._functions]
+        self._model.func_list = FunctionEntryList(self._functions, self._functions)
 
     def _on_function_selected_row(self, row: int) -> None:
         if self._model.func_list is None or self._functions is None:
