@@ -193,13 +193,16 @@ class JobManager(QObject):
         being processed meanwhile so such follow-up jobs get queued. The exit checks the list at that
         instant, not only the clock: a worker holding the GIL can delay this thread past any deadline.
         """
-        last_has_job = time.monotonic()
+        empty_since: float | None = None
         while True:
             QApplication.processEvents()
             now = time.monotonic()
             if self.jobs:
-                last_has_job = now
-            elif now - last_has_job > wait_period:
+                empty_since = None
+            elif empty_since is None:
+                # We start the wait period here because the last job may have posted events that are not processed yet
+                empty_since = now
+            elif now - empty_since > wait_period:
                 return
             time.sleep(0.001)
 

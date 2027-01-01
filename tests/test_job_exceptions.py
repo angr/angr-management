@@ -6,16 +6,20 @@ Test cases for how the workspace reports job exceptions.
 
 from __future__ import annotations
 
+import time
 import unittest
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from common import AngrManagementTestCase  # pylint: disable=import-error
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from angrmanagement.data.jobs.job import InstanceJob
 from angrmanagement.logic.jobmanager import JobCancelled
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from angrmanagement.logic.jobmanager import JobContext
 
 
@@ -42,8 +46,8 @@ class CancelledJob(InstanceJob):
 class SucceedingJob(InstanceJob):
     """A job that records that it ran."""
 
-    def __init__(self, instance, ran: list) -> None:
-        super().__init__("Succeeding", instance)
+    def __init__(self, instance, ran: list, on_finish: Callable[[Any], None] | None = None) -> None:
+        super().__init__("Succeeding", instance, on_finish=on_finish)
         self.ran = ran
 
     def run(self, ctx: JobContext) -> None:
@@ -99,6 +103,24 @@ class TestJobExceptionReporting(AngrManagementTestCase):
         )
 
         assert ran == ["Succeeding"]
+
+
+class TestJoinAllJobs(AngrManagementTestCase):
+    """Test that join_all_jobs() processes the events that jobs post when they finish."""
+
+    def test_events_posted_by_a_slow_finish_handler_are_processed(self) -> None:
+        processed = []
+
+        def on_finish(_result: Any) -> None:
+            # Sleep for longer than the wait period of join_all_jobs()
+            time.sleep(0.2)
+            QTimer.singleShot(0, lambda: processed.append(True))
+
+        job_manager = self.main.workspace.job_manager
+        job_manager.add_job(SucceedingJob(self.main.workspace.main_instance, [], on_finish=on_finish))
+        job_manager.join_all_jobs()
+
+        assert processed == [True]
 
 
 if __name__ == "__main__":
