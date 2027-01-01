@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime
 import logging
 import time
+from collections.abc import Iterator
 from enum import Enum
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -58,10 +59,12 @@ class Job:
     start_at: float
     blocking: bool
     state: JobState = JobState.PENDING
-    _on_finish: Callable[[Any], None] | None
+    _on_finish: Callable[[Any], Iterator[None] | None] | None
     result: Any
 
-    def __init__(self, name: str, on_finish: Callable[[Any], None] | None = None, blocking: bool = False) -> None:
+    def __init__(
+        self, name: str, on_finish: Callable[[Any], Iterator[None] | None] | None = None, blocking: bool = False
+    ) -> None:
         self.name = name
         self.progress_percentage = 0.0
         self.start_at = 0.0
@@ -92,10 +95,18 @@ class Job:
         """Run the job. This method is called in a worker thread."""
         raise NotImplementedError
 
-    def finish(self) -> None:
-        """Runs after the job has finished in the GUI thread."""
+    def finish(self) -> Iterator[None] | None:
+        """
+        Runs after the job has finished in the GUI thread.
+
+        :return: The iterator that the `on_finish` callback returns to run in steps. None if the callback does not
+                 return an iterator.
+        """
         if self._on_finish is not None:
-            self._on_finish(self.result)
+            steps = self._on_finish(self.result)
+            if isinstance(steps, Iterator):
+                return steps
+        return None
 
 
 class InstanceJob(Job):
@@ -106,7 +117,11 @@ class InstanceJob(Job):
     instance: Instance
 
     def __init__(
-        self, name: str, instance: Instance, on_finish: Callable[[Any], None] | None = None, blocking: bool = False
+        self,
+        name: str,
+        instance: Instance,
+        on_finish: Callable[[Any], Iterator[None] | None] | None = None,
+        blocking: bool = False,
     ):
         super().__init__(name, on_finish, blocking)
         self.instance = instance

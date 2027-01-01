@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
 from angrmanagement.data.jobs.job import Job, JobState
+from angrmanagement.logic.threads import gui_thread_schedule_async
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from angrmanagement.ui.workspace import Workspace
 
@@ -65,14 +67,37 @@ class Worker(QObject):
     def __init__(self, job_manager: JobManager):
         super().__init__()
         self.job_manager = job_manager
+        # Cleared when a job finishes. Set to allow the worker to start the next job.
+        self._finish_handled = threading.Event()
+        self._finish_handled.set()
+        self._stopping = False
+
+    def allow_next_job(self) -> None:
+        self._finish_handled.set()
+
+    def stop_waiting(self) -> None:
+        self._stopping = True
+        self._finish_handled.set()
+
+    def _wait_for_finish_handler(self) -> None:
+        """
+        Wait until the GUI thread has run the finish handler of the last job. We do not wait for finish handlers in
+        nested event loops, such as modal dialogs, to avoid blocking the next job.
+        """
+        while not self._finish_handled.wait(0.05):
+            if self._stopping:
+                return
+            gui_thread_schedule_async(self.job_manager.release_worker_from_nested_finish_handler)
 
     @Slot(Job)
     def execute_job(self, job: Job) -> None:
-        if job.state != JobState.PENDING:
+        # We do not start queued jobs when quitting because the GUI thread is waiting for the worker
+        if self._stopping or job.state != JobState.PENDING:
             return
 
         self.job_starting.emit(job)
 
+        finished = False
         try:
             job.state = JobState.RUNNING
             job.start_at = time.time()
@@ -86,7 +111,9 @@ class Worker(QObject):
             if job.state == JobState.RUNNING:
                 job.state = JobState.FINISHED
                 ctx.set_progress(100.0)
+            self._finish_handled.clear()
             self.job_finished.emit(job)
+            finished = True
 
         except JobCancelled as e:
             log.exception("Job successfully cancelled")
@@ -96,6 +123,9 @@ class Worker(QObject):
             log.exception('Exception while running job "%s":', job.name)
             job.state = JobState.FAILED
             self.job_exception.emit(job, e)
+
+        if finished:
+            self._wait_for_finish_handler()
 
 
 class JobManager(QObject):
@@ -121,6 +151,8 @@ class JobManager(QObject):
         self.jobs = []
         self._current_job: Job | None = None
         self.job_worker_exception_callback = None
+        # The number of finish handler steps that are running on the GUI thread
+        self._running_finish_steps = 0
 
         self._worker_thread = QThread()
         self._worker = Worker(self)
@@ -133,6 +165,7 @@ class JobManager(QObject):
         self._worker_thread.start()
 
     def quit(self):
+        self._worker.stop_waiting()
         self._worker_thread.quit()
         self._worker_thread.wait()
 
@@ -193,11 +226,49 @@ class JobManager(QObject):
         self._current_job = None
         self.job_exception.emit(job, e)
 
+    def release_worker_from_nested_finish_handler(self) -> None:
+        """
+        Allow the worker to start the next job if a finish handler is in a nested event loop. This method must run as an
+        event on the GUI thread. If a finish handler step is running when the GUI thread handles this event, the step is
+        in a nested event loop.
+        """
+        if self._running_finish_steps > 0:
+            self._worker.allow_next_job()
+
     def _on_job_finished(self, job):
-        job.finish()  # Job finished handler (GUI thread only)
+        # Job finished handler (GUI thread only)
+        self._run_finish_step(job, None)
+
+    def _run_finish_step(self, job: Job, steps: Iterator[None] | None) -> None:
+        """
+        Run one step of the finish handler of a job. We run each step in its own event loop iteration so that the GUI
+        thread can handle other events between two steps.
+
+        :param steps: The remaining steps of the finish handler. None to call the finish handler.
+        """
+        done = False
+        self._running_finish_steps += 1
+        try:
+            if steps is None:
+                steps = job.finish()
+                done = steps is None
+            else:
+                next(steps)
+        except StopIteration:
+            done = True
+        except BaseException:
+            self._worker.allow_next_job()
+            raise
+        finally:
+            self._running_finish_steps -= 1
+
+        if not done:
+            QTimer.singleShot(0, lambda: self._run_finish_step(job, steps))
+            return
 
         if job in self.jobs:
             self.jobs.remove(job)
 
         self._current_job = None
         self.job_finished.emit(job)
+        self._worker.allow_next_job()

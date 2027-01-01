@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import traceback
+from collections.abc import Iterator
 
 from angrmanagement.logic.threads import gui_thread_schedule
 from angrmanagement.utils.namegen import NameGenerator
@@ -31,14 +32,31 @@ class EventSentinel:
 
     def am_event(self, **kwargs) -> None:
         for listener in self.am_subscribers:
-            try:
-                listener(**kwargs)
-            except Exception:  # pylint: disable=broad-except
-                if self.am_logging_permitted:
-                    log.exception("Error raised from event of %s", self)
-                else:
-                    print("Error raised from event")  # No f-string in case str uses logging
-                    traceback.print_exc()
+            for _ in self._am_notify_steps(listener, kwargs):
+                pass
+
+    def am_event_steps(self, **kwargs) -> Iterator[None]:
+        """
+        Send an event to subscribers in steps so that the caller can do other work between two steps. A subscriber can
+        return an iterator to handle the event in multiple steps. We skip subscribers that unsubscribe before their
+        first step.
+        """
+        for listener in list(self.am_subscribers):
+            if listener in self.am_subscribers:
+                yield from self._am_notify_steps(listener, kwargs)
+                yield
+
+    def _am_notify_steps(self, listener, kwargs) -> Iterator[None]:
+        try:
+            steps = listener(**kwargs)
+            if isinstance(steps, Iterator):
+                yield from steps
+        except Exception:  # pylint: disable=broad-except
+            if self.am_logging_permitted:
+                log.exception("Error raised from event of %s", self)
+            else:
+                print("Error raised from event")  # No f-string in case str uses logging
+                traceback.print_exc()
 
     def am_event_gui(self, **kwargs) -> None:
         gui_thread_schedule(self.am_event, kwargs=kwargs)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from PySide6.QtCore import QObject, Signal
 
 from angrmanagement.data.analysis_options import AnalysesConfiguration
@@ -29,6 +31,9 @@ from angrmanagement.data.jobs import (
     VariableRecoveryJob,
 )
 from angrmanagement.utils.memory import release_freed_heap
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class AnalysisManager(QObject):
@@ -75,7 +80,7 @@ class AnalysisManager(QObject):
         if conf["cfg"].enabled:
             job = CFGGenerationJob(
                 instance,
-                on_finish=self._on_cfg_generated,
+                on_finish=self._cfg_generated_steps,
                 on_cfb_available=self._on_cfg_recovery_started,
                 **conf["cfg"].to_dict(),
             )
@@ -128,7 +133,7 @@ class AnalysisManager(QObject):
     def generate_cfg(self, cfg_args=None) -> None:
         job = CFGGenerationJob(
             self.workspace.main_instance,
-            on_finish=self._on_cfg_generated,
+            on_finish=self._cfg_generated_steps,
             on_cfb_available=self._on_cfg_recovery_started,
             **(cfg_args or {}),
         )
@@ -138,12 +143,21 @@ class AnalysisManager(QObject):
         self.workspace.on_cfg_recovery_started(cfb)
 
     def _on_cfg_generated(self, cfg_result) -> None:
+        for _ in self._cfg_generated_steps(cfg_result):
+            pass
+
+    def _cfg_generated_steps(self, cfg_result) -> Iterator[None]:
+        """
+        Publish the result of CFG recovery in steps so that the GUI thread can handle other events between two steps.
+        """
         cfg, cfb = cfg_result
-        self.workspace.main_instance.cfb = cfb
-        self.workspace.main_instance.cfg = cfg
-        self.workspace.main_instance.cfb.am_event()
-        self.workspace.main_instance.cfg.am_event()
+        instance = self.workspace.main_instance
+        instance.cfb = cfb
+        instance.cfg = cfg
+        yield from instance.cfb.am_event_steps()
+        yield from instance.cfg.am_event_steps()
         self.cfg_generated.emit()
+        yield
         # CFG recovery freed gigabytes on large binaries that glibc would otherwise keep in the heap
         release_freed_heap()
 

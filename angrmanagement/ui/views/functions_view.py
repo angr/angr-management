@@ -9,6 +9,8 @@ from angrmanagement.ui.widgets.qfunction_table import QFunctionTable
 from .view import InstanceView
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from angrmanagement.data.instance import Instance
     from angrmanagement.ui.workspace import Workspace
 
@@ -24,7 +26,7 @@ class FunctionsView(InstanceView):
         self.base_caption = "Functions"
         self._function_table: QFunctionTable
 
-        self.instance.cfg.am_subscribe(self.reload)
+        self.instance.cfg.am_subscribe(self._on_cfg_event)
 
         self._init_widgets()
 
@@ -53,6 +55,11 @@ class FunctionsView(InstanceView):
         else:
             # the project was closed (or no CFG yet): clear the table
             self._function_table.function_manager = None
+
+    def _on_cfg_event(self, **kwargs) -> Iterator[None]:  # pylint:disable=unused-argument
+        if not self.instance.cfg.am_none:
+            yield from self._function_table.load_filter_flags_steps(self.instance.kb.functions)
+        self.reload()
 
     def subscribe_func_select(self, callback) -> None:
         """
