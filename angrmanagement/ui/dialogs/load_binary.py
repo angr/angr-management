@@ -1088,7 +1088,11 @@ class LoadBinary(QDialog):
             )
             dialog.setModal(True)
             dialog.exec_()
-            return dialog.load_options, dialog.simos
+            result = dialog.load_options, dialog.simos
+            # The parent of the dialog keeps the dialog and its loader alive until we delete the dialog
+            dialog.setParent(None)
+            dialog.deleteLater()
+            return result
         except LoadBinaryError:
             pass
         return None, None
