@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import glob
+import linecache
 import multiprocessing
 import os
 import signal
@@ -215,6 +216,9 @@ def start_management(
 
     splash.setProgress(1.0, "")
     splash.finish(main_window)
+
+    # The import hook of PySide caches the source code of every imported module in linecache
+    linecache.clearcache()
 
     if file_to_open is not None:
         main_window.load_file(file_to_open)
