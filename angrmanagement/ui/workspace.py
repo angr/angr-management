@@ -91,6 +91,8 @@ T = TypeVar("T")
 CFG_REFRESH_MIN_INTERVAL = 0.3
 CFG_REFRESH_MAX_INTERVAL = 3.0
 CFG_REFRESH_COST_FACTOR = 10
+# The minimum number of seconds between two full refreshes of the disassembly view during CFG recovery
+CFG_DISASSEMBLY_REFRESH_INTERVAL = 3.0
 
 
 class Workspace:
@@ -197,12 +199,17 @@ class Workspace:
         Reload once and then refresh in a loop, while the CFG job is running
         """
         categories = ["disassembly", "functions"]
+        last_disassembly_refresh = [0.0]
         # GUI-thread cost of the last refresh; written on the GUI thread, read here
         last_cost = [0.0]
 
         def timed_refresh() -> None:
             start = time.perf_counter()
-            self.refresh(categories=categories)
+            # The disassembly view itself refreshes when CFG recovery finds something in the visible range
+            full = start - last_disassembly_refresh[0] >= CFG_DISASSEMBLY_REFRESH_INTERVAL
+            if full:
+                last_disassembly_refresh[0] = start
+            self.refresh(categories=categories if full else ["functions"])
             last_cost[0] = time.perf_counter() - start
 
         reloaded = False
