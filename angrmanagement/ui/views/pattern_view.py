@@ -48,6 +48,7 @@ from angrmanagement.data.jobs.pattern_discovery import (
     PatternFoundJob,
 )
 from angrmanagement.data.jobs.pattern_search import PatternMatchRow, PatternSearchJob, current_decompilation
+from angrmanagement.ui.tooltip import wrapped_tooltip
 from angrmanagement.ui.views.view import InstanceView
 from angrmanagement.ui.widgets.qpattern_graph import QPatternGraph, QPatternNode
 from angrmanagement.ui.widgets.qpattern_library import QPatternLibrary
@@ -633,7 +634,9 @@ class PatternView(InstanceView):
         self._save_btn = QPushButton("Save to project")
         self._save_btn.clicked.connect(self.save)
         self._apply_btn = QPushButton("Save && Redecompile")
-        self._apply_btn.setToolTip("Turn the pattern on, save it, then decompile its function again with it applied")
+        self._apply_btn.setToolTip(
+            wrapped_tooltip("Turn the pattern on, save it, then decompile its function again with it applied")
+        )
         self._apply_btn.clicked.connect(self.apply)
         buttons = QHBoxLayout()
         buttons.addWidget(self._undo_btn)
@@ -670,7 +673,9 @@ class PatternView(InstanceView):
         self._matches_table.cellDoubleClicked.connect(lambda row, _col: self.jump_to_match(row))
         self._matches_table.cellClicked.connect(lambda row, _col: self.show_match(row))
         self._suggest_btn = QPushButton("Use suggested sub-run")
-        self._suggest_btn.setToolTip("Re-lift the pattern from the single-entry part of the selected occurrence")
+        self._suggest_btn.setToolTip(
+            wrapped_tooltip("Re-lift the pattern from the single-entry part of the selected occurrence")
+        )
         self._suggest_btn.clicked.connect(lambda: self.use_suggestion(self._matches_table.currentRow()))
         search_buttons.addWidget(self._suggest_btn)
 
@@ -739,7 +744,7 @@ class PatternView(InstanceView):
         self._min_size = QSpinBox()
         self._min_size.setRange(2, 256)
         self._min_size.setValue(6)
-        self._min_size.setToolTip("Fewest statements a family's copies must have; gotos do not count")
+        self._min_size.setToolTip(wrapped_tooltip("Fewest statements a family's copies must have; gotos do not count"))
         self._min_identity = QDoubleSpinBox()
         self._min_identity.setRange(0.3, 1.0)
         self._min_identity.setSingleStep(0.05)
@@ -765,7 +770,9 @@ class PatternView(InstanceView):
         # a copy that is one straight run of pseudocode is what a reader recognizes as repeated code
         self._statements.setCurrentIndex(self._statements.findData(STATEMENTS_CONSECUTIVE))
         self._discover_btn = QPushButton("Discover in current function")
-        self._discover_btn.setToolTip("Find families of similar code in the function shown in the pseudocode view")
+        self._discover_btn.setToolTip(
+            wrapped_tooltip("Find families of similar code in the function shown in the pseudocode view")
+        )
         self._discover_btn.clicked.connect(self.workspace.discover_patterns)
         knobs = QHBoxLayout()
         knobs.addWidget(QLabel("Min statements"))

@@ -48,7 +48,6 @@ def _boot(project=None, response=None):
 
     Conf.attempt_importing_initial_config()
     from .logic import GlobalInfo
-    from .ui.awesome_tooltip_event_filter import QAwesomeTooltipEventFilter
     from .ui.css import refresh_theme  # import .ui after showing the splash screen since it's going to take time
     from .ui.main_window import MainWindow
 
@@ -57,9 +56,6 @@ def _boot(project=None, response=None):
         QFontDatabase.addApplicationFont(font_file)
     Conf.init_font_config()
     Conf.connect("ui_default_font", app.setFont, True)
-
-    # install the global tooltip filter
-    app.installEventFilter(QAwesomeTooltipEventFilter(app))
 
     GlobalInfo.gui_thread = QThread.currentThread()
     main_window = MainWindow(app=app)

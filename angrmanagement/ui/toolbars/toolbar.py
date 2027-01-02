@@ -4,6 +4,8 @@ from PySide6.QtCore import QSize
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QToolBar
 
+from angrmanagement.ui.tooltip import wrapped_tooltip
+
 from .toolbar_action import ToolbarAction, ToolbarSplitter
 
 
@@ -53,7 +55,7 @@ class Toolbar:
             if action.triggered is not None:
                 act.triggered.connect(action.triggered)
             if action.tooltip:
-                act.setToolTip(action.tooltip)
+                act.setToolTip(wrapped_tooltip(action.tooltip))
             if action.shortcut:
                 act.setShortcuts(action.shortcut)
             act.setCheckable(action.checkable)

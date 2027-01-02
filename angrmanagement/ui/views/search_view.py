@@ -28,6 +28,7 @@ from angrmanagement.data.search import (
     SearchQuery,
     available_scopes,
 )
+from angrmanagement.ui.tooltip import wrapped_tooltip
 from angrmanagement.ui.widgets.qsearch_table import QSearchTable
 
 from .view import InstanceView
@@ -337,11 +338,15 @@ class SearchView(InstanceView):
 
         self._decompile_box = QCheckBox("Decompile on demand", self)
         self._decompile_box.setToolTip(
-            "Decompile functions that have not been decompiled yet. This can be very slow on large binaries."
+            wrapped_tooltip(
+                "Decompile functions that have not been decompiled yet. This can be very slow on large binaries."
+            )
         )
         self._decomp_count_label = QLabel("", self)
         self._decomp_count_label.setToolTip(
-            'Functions with a cached decompilation. Without "Decompile on demand", only these are searched.'
+            wrapped_tooltip(
+                'Functions with a cached decompilation. Without "Decompile on demand", only these are searched.'
+            )
         )
 
         self._search_button = QPushButton("Search", self)

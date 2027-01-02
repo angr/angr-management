@@ -180,7 +180,6 @@ def start_management(
     import angr
 
     from .logic import GlobalInfo
-    from .ui.awesome_tooltip_event_filter import QAwesomeTooltipEventFilter
     from .ui.css import refresh_theme  # import .ui after showing the splash screen since it's going to take time
     from .ui.main_window import MainWindow
 
@@ -194,9 +193,6 @@ def start_management(
         QFontDatabase.addApplicationFont(font_file)
     Conf.init_font_config()
     Conf.connect("ui_default_font", app.setFont, True)
-
-    # install the global tooltip filter
-    app.installEventFilter(QAwesomeTooltipEventFilter(app))
 
     splash.setProgress(0.8, "Load type libraries")
     angr.procedures.definitions.load_all_definitions()
