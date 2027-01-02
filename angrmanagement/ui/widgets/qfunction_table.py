@@ -12,7 +12,6 @@ from PySide6.QtGui import QAction, QBrush, QCursor, QPalette
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
-    QLabel,
     QLineEdit,
     QMenu,
     QVBoxLayout,
@@ -25,6 +24,7 @@ from angrmanagement.ui.icons import icon
 from angrmanagement.ui.menus.function_context_menu import FunctionContextMenu
 from angrmanagement.ui.toolbars import FunctionTableToolbar
 from angrmanagement.ui.widgets.qfast_table_view import QFastTableView
+from angrmanagement.ui.widgets.qtext_field import QTextField
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -658,7 +658,7 @@ class QFunctionTable(QWidget):
         self._table_view: QFunctionTableView
         self._filter_box: QFunctionTableFilterBox
         self._toolbar: FunctionTableToolbar
-        self._status_label: QLabel
+        self._status_label: QTextField
 
         # function_manager.changes_since() cursor of the loaded function list
         self._changes_cursor: tuple[int, int] | None = None
@@ -739,12 +739,12 @@ class QFunctionTable(QWidget):
         cnt = self._table_view._model.rowCount()
         total_cnt = self._table_view._model.totalCount()
         if self.function_manager is None:
-            self._status_label.setText("")
+            self._status_label.set_text("")
             return
         if cnt == total_cnt:
-            self._status_label.setText(f"{cnt} functions")
+            self._status_label.set_text(f"{cnt} functions")
         else:
-            self._status_label.setText(f"{cnt}/{total_cnt} functions")
+            self._status_label.set_text(f"{cnt}/{total_cnt} functions")
 
     def filter_functions(self, text: str) -> None:
         self._table_view.filter(text, show_alignment=self._table_view.show_alignment_functions)
@@ -771,7 +771,7 @@ class QFunctionTable(QWidget):
         # toolbar
         self._toolbar = FunctionTableToolbar(self)
 
-        self._status_label = QLabel()
+        self._status_label = QTextField(width=160)
 
         status_lyt = QHBoxLayout()
         status_lyt.setContentsMargins(3, 3, 3, 3)

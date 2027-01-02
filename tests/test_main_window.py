@@ -167,6 +167,18 @@ class TestShiftShiftEventFilter(AngrManagementTestCase):
             mock_widget.deleteLater()
 
 
+class TestStatusBarText(AngrManagementTestCase):
+    def test_progress_text_does_not_change_the_layout(self):
+        bar = self.main._status_bar
+        bar.progress("short", 1.0, True)
+        QApplication.processEvents()
+        hint = self.main.statusBar().sizeHint()
+        bar.progress("a much longer status text than before", 99.9)
+        assert bar._status_label.text() == "a much longer status text than before"
+        assert self.main.statusBar().sizeHint() == hint
+        bar.progress_done()
+
+
 class TestOpenCloseGuards(AngrManagementTestCase):
     """Opening a new binary is refused while one is loaded; Close project clears it."""
 
