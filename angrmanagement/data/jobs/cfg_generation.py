@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 _l = logging.getLogger(name=__name__)
 
+# The maximum number of functions in memory after CFG recovery. angr stores the other functions in the runtime database.
+MAX_FUNCTIONS_IN_MEMORY = 10_000
 # the minimum interval (in seconds) between two consecutive GUI refreshes during CFG recovery
 MIN_REFRESH_INTERVAL = 0.1
 # the minimum amount of time (in seconds) between two consecutive batches of CFB object-added events
@@ -226,6 +228,11 @@ class CFGGenerationJob(InstanceJob):
         self._cfb = None
         # Build the real one: the temporary blanket the UI already shows is rebuilt in place
         cfb = temp_cfb.finalize(kb=cfg.kb, exclude_region_types=exclude_region_types)
+
+        # CFG recovery needs many functions in memory, but the later jobs do not
+        functions = cfg.kb.functions
+        if functions.cache_limit is not None and functions.cache_limit > MAX_FUNCTIONS_IN_MEMORY:
+            functions.cache_limit = MAX_FUNCTIONS_IN_MEMORY
 
         return cfg.model, cfb
 
