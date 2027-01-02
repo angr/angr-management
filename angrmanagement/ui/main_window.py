@@ -12,11 +12,11 @@ import PySide6QtAds as QtAds
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QKeySequence, QShortcut, QWindow
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QFileDialog,
     QMainWindow,
     QMessageBox,
-    QWidget,
 )
 
 from angrmanagement.config import Conf, save_config
@@ -58,8 +58,6 @@ from .toolbars import DebugToolbar, FeatureMapToolbar, FileToolbar
 from .workspace import Workspace
 
 if TYPE_CHECKING:
-    from PySide6.QtWidgets import QApplication
-
     from angrmanagement.data.jobs import Job
 
 
@@ -86,7 +84,9 @@ class DockShortcutEventFilter(QObject):
 
 class ShiftShiftEventFilter(QObject):
     """
-    Filter to catch Shift+Shift key sequence for goto-anything activation.
+    Filter to catch Shift+Shift key sequence for goto-anything activation. Use `watch` to install the filter.
+
+    Do not install this filter on the application. It would take the GIL for every event of every object.
     """
 
     activation_key = Qt.Key.Key_Shift
@@ -98,35 +98,42 @@ class ShiftShiftEventFilter(QObject):
         self._main_window: MainWindow = main_window
         self._press_count: int = 0
         self._last_press_time: float = 0
-        self._did_process_qwindow_event: bool = False
+
+    def watch(self, app: QApplication) -> None:
+        """
+        Install this filter on each window that gets the keyboard focus.
+        """
+        app.focusWindowChanged.connect(self._on_focus_window_changed)
+        self._on_focus_window_changed(app.focusWindow())
+
+    def _on_focus_window_changed(self, window: QWindow | None) -> None:
+        if window is not None:
+            # Qt does not call a filter twice when it is installed again
+            window.installEventFilter(self)
 
     def eventFilter(self, qobject, event) -> bool:
-        # Key Event propagation will begin at QWindow and continue down the widget tree. Use KeyEvent on QWindow to
-        # distinguish unique key presses, then intercept KeyEvent at first QWidget the event is propagated to.
+        # A window gets each key event once, before the widgets in the window
+        if (
+            event.type() != QEvent.Type.KeyPress
+            or not isinstance(qobject, QWindow)
+            or qobject.modality() != Qt.WindowModality.NonModal
+        ):
+            return False
 
-        if event.type() == QEvent.Type.KeyPress:
-            if isinstance(qobject, QWindow) and qobject.modality() == Qt.WindowModality.NonModal:
-                self._did_process_qwindow_event = True
-                return False
-            if not isinstance(qobject, QWidget) or not self._did_process_qwindow_event:
-                return False
-            self._did_process_qwindow_event = False
+        if event.count() != 1 or event.key() != self.activation_key:
+            self._press_count = 0
+            return False
 
-            if event.count() == 1 and event.key() == self.activation_key:
-                now = time.time()
-                if now - self._last_press_time >= self.timeout_secs:
-                    self._press_count = 0
-                self._last_press_time = now
+        now = time.time()
+        if now - self._last_press_time >= self.timeout_secs:
+            self._press_count = 0
+        self._last_press_time = now
 
-                self._press_count += 1
-                if self._press_count >= self.activation_count:
-                    self._press_count = 0
-                    self._main_window.show_goto_palette(qobject)
-                    return True
-
-            else:
-                self._press_count = 0
-
+        self._press_count += 1
+        if self._press_count >= self.activation_count:
+            self._press_count = 0
+            self._main_window.show_goto_palette(QApplication.focusWidget() or self._main_window)
+            return True
         return False
 
 
@@ -182,7 +189,7 @@ class MainWindow(QMainWindow):
 
         self._shift_shift_event_filter = ShiftShiftEventFilter(self)
         if app:
-            self.app.installEventFilter(self._shift_shift_event_filter)
+            self._shift_shift_event_filter.watch(app)
 
         self.toolbar_manager: ToolbarManager = ToolbarManager(self)
 

@@ -40,6 +40,7 @@ from angrmanagement.logic import GlobalInfo
 from angrmanagement.logic.url_scheme import AngrUrlScheme
 from angrmanagement.mcp import MCPServerManager
 from angrmanagement.ui.css import refresh_theme
+from angrmanagement.ui.tooltip import wrapped_tooltip
 from angrmanagement.ui.widgets.qfont_option import QFontOption
 from angrmanagement.ui.widgets.qproperty_editor import (
     ColorPropertyItem,
@@ -479,7 +480,7 @@ class MCPSettings(Page):
         self._history_limit_spin.setRange(0, 1_000_000)
         self._history_limit_spin.setSpecialValueText("Unlimited")  # shown when the value is 0
         self._history_limit_spin.setToolTip(
-            "Maximum number of tool calls kept in the MCP History view (0 = unlimited)."
+            wrapped_tooltip("Maximum number of tool calls kept in the MCP History view (0 = unlimited).")
         )
         layout.addWidget(self._history_limit_spin, 3, 1)
 

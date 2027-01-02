@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from angrmanagement.ui.tooltip import wrapped_tooltip
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -136,7 +138,7 @@ class QPatternLibrary(QWidget):
         btn = QPushButton(label)
         btn.clicked.connect(handler)
         if tooltip:
-            btn.setToolTip(tooltip)
+            btn.setToolTip(wrapped_tooltip(tooltip))
         # before the stretch, so it sits with the others
         self._buttons.insertWidget(self._buttons.count() - 1, btn)
         return btn

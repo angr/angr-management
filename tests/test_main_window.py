@@ -78,93 +78,90 @@ class TestShiftShiftEventFilter(AngrManagementTestCase):
         with patch.object(self.main, "show_goto_palette") as mock_show:
             mock_window = MagicMock(spec=QWindow)
             mock_window.modality.return_value = Qt.WindowModality.NonModal
-            mock_widget = QWidget()
 
             # Create key events for Shift press
             key_event1 = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier)
             key_event2 = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier)
 
-            # First Shift press - simulates Qt event propagation (QWindow -> QWidget)
+            # First Shift press
             self.event_filter.eventFilter(mock_window, key_event1)
-            self.event_filter.eventFilter(mock_widget, key_event1)
 
             # Second Shift press - should trigger goto palette
-            self.event_filter.eventFilter(mock_window, key_event2)
-            result = self.event_filter.eventFilter(mock_widget, key_event2)
+            result = self.event_filter.eventFilter(mock_window, key_event2)
 
             assert result is True
-            mock_show.assert_called_once_with(mock_widget)
-            mock_widget.deleteLater()
+            mock_show.assert_called_once_with(self.main)
 
     def test_single_shift_does_not_trigger(self):
         """Test that a single Shift press does not trigger goto palette."""
         with patch.object(self.main, "show_goto_palette") as mock_show:
             mock_window = MagicMock(spec=QWindow)
             mock_window.modality.return_value = Qt.WindowModality.NonModal
-            mock_widget = QWidget()
 
             key_event = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier)
 
-            # Single Shift press (QWindow -> QWidget)
-            self.event_filter.eventFilter(mock_window, key_event)
-            result = self.event_filter.eventFilter(mock_widget, key_event)
+            # Single Shift press
+            result = self.event_filter.eventFilter(mock_window, key_event)
 
             assert result is False
             mock_show.assert_not_called()
-            mock_widget.deleteLater()
 
     def test_shift_presses_outside_timeout_reset(self):
         """Test that Shift presses outside timeout window reset the counter."""
         with patch.object(self.main, "show_goto_palette") as mock_show:
             mock_window = MagicMock(spec=QWindow)
             mock_window.modality.return_value = Qt.WindowModality.NonModal
-            mock_widget = QWidget()
 
             key_event = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier)
 
             # First Shift press
             self.event_filter.eventFilter(mock_window, key_event)
-            self.event_filter.eventFilter(mock_widget, key_event)
 
             # Simulate time passing beyond the timeout without real sleeping
             self.event_filter._last_press_time = time.time() - (self.event_filter.timeout_secs + 0.1)
 
             # Second Shift press (after simulated timeout)
             key_event2 = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier)
-            self.event_filter.eventFilter(mock_window, key_event2)
-            result = self.event_filter.eventFilter(mock_widget, key_event2)
+            result = self.event_filter.eventFilter(mock_window, key_event2)
 
             # Should not trigger because timeout expired
             assert result is False
             mock_show.assert_not_called()
-            mock_widget.deleteLater()
 
     def test_other_keys_reset_counter(self):
         """Test that pressing other keys resets the Shift counter."""
         with patch.object(self.main, "show_goto_palette") as mock_show:
             mock_window = MagicMock(spec=QWindow)
             mock_window.modality.return_value = Qt.WindowModality.NonModal
-            mock_widget = QWidget()
 
             shift_event = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier)
             other_key_event = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier)
 
             # First Shift press
             self.event_filter.eventFilter(mock_window, shift_event)
-            self.event_filter.eventFilter(mock_widget, shift_event)
 
             # Press another key
             self.event_filter.eventFilter(mock_window, other_key_event)
-            self.event_filter.eventFilter(mock_widget, other_key_event)
 
             # Second Shift press (counter should have reset)
             shift_event2 = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier)
-            self.event_filter.eventFilter(mock_window, shift_event2)
-            result = self.event_filter.eventFilter(mock_widget, shift_event2)
+            result = self.event_filter.eventFilter(mock_window, shift_event2)
 
             assert result is False
             mock_show.assert_not_called()
-            mock_widget.deleteLater()
+
+
+class TestShiftShiftInWindow(AngrManagementTestCase):
+    def test_keys_of_the_window(self):
+        event_filter = ShiftShiftEventFilter(self.main)
+        window = QWindow()
+        event_filter._on_focus_window_changed(window)
+        event_filter._on_focus_window_changed(window)
+        with patch.object(self.main, "show_goto_palette") as mock_show:
+            for _ in range(2):
+                event = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier)
+                QApplication.sendEvent(window, event)
+            mock_show.assert_called_once()
 
 
 class TestOpenCloseGuards(AngrManagementTestCase):
