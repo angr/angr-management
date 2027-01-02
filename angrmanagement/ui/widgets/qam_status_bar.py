@@ -5,10 +5,11 @@ import time
 from typing import TYPE_CHECKING
 
 import qtawesome
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QHBoxLayout, QProgressBar, QWidget
 
 from angrmanagement.ui.widgets.qicon_label import QIconLabel
+from angrmanagement.ui.widgets.qtext_field import QTextField
 
 if TYPE_CHECKING:
     from angrmanagement.ui.main_window import MainWindow
@@ -24,10 +25,11 @@ class QAmStatusBar(QWidget):
     _progress_percentage: float
     _progress_update_timer: QTimer
 
-    _status_label: QLabel
-    _stopwatch_label: QIconLabel
+    _status_label: QTextField
+    _stopwatch_icon: QIconLabel
+    _stopwatch_label: QTextField
     _interrupt_job_button: QIconLabel
-    _progress_label: QLabel
+    _progress_label: QTextField
     _progress_bar: QProgressBar
 
     def __init__(self, main_window: MainWindow):
@@ -44,13 +46,15 @@ class QAmStatusBar(QWidget):
 
         layout = QHBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addStretch()
 
-        self._status_label = QLabel()
+        self._status_label = QTextField(alignment=Qt.AlignmentFlag.AlignRight)
         self._status_label.hide()
         layout.addWidget(self._status_label)
 
-        self._stopwatch_label = QIconLabel(qtawesome.icon("fa5s.stopwatch"))
+        self._stopwatch_icon = QIconLabel(qtawesome.icon("fa5s.stopwatch"))
+        self._stopwatch_icon.hide()
+        layout.addWidget(self._stopwatch_icon)
+        self._stopwatch_label = QTextField(width=55)
         self._stopwatch_label.hide()
         layout.addWidget(self._stopwatch_label)
 
@@ -59,7 +63,7 @@ class QAmStatusBar(QWidget):
         self._interrupt_job_button.hide()
         layout.addWidget(self._interrupt_job_button)
 
-        self._progress_label = QLabel()
+        self._progress_label = QTextField(width=45, alignment=Qt.AlignmentFlag.AlignRight)
         self._progress_label.hide()
         layout.addWidget(self._progress_label)
 
@@ -73,7 +77,7 @@ class QAmStatusBar(QWidget):
 
         container_widget = QWidget()
         container_widget.setLayout(layout)
-        self.main_window.statusBar().addPermanentWidget(container_widget)
+        self.main_window.statusBar().addPermanentWidget(container_widget, 1)
 
     def progress(self, status: str, progress: float, reset_stopwatch: bool = False) -> None:
         self._progress_message = status
@@ -87,15 +91,16 @@ class QAmStatusBar(QWidget):
         self._refresh_progress_progress_message()
 
     def _refresh_progress_progress_message(self) -> None:
-        self._status_label.setText(self._progress_message)
+        self._status_label.set_text(self._progress_message)
         self._status_label.show()
-        self._progress_label.setText(f"{self._progress_percentage:.1f}%")
+        self._progress_label.set_text(f"{self._progress_percentage:.1f}%")
         self._progress_label.show()
         self._progress_bar.setValue(round(self._progress_percentage))
         self._progress_bar.show()
         elapsed_seconds = int(time.time() - self._progress_stopwatch_start_time)
         if elapsed_seconds > 5:
-            self._stopwatch_label.setText(str(datetime.timedelta(seconds=elapsed_seconds)))
+            self._stopwatch_label.set_text(str(datetime.timedelta(seconds=elapsed_seconds)))
+            self._stopwatch_icon.show()
             self._stopwatch_label.show()
         self._interrupt_job_button.show()
 
@@ -107,8 +112,9 @@ class QAmStatusBar(QWidget):
 
     def progress_done(self) -> None:
         self._progress_update_timer.stop()
+        self._stopwatch_icon.hide()
         self._stopwatch_label.hide()
-        self._status_label.setText("")
+        self._status_label.set_text("")
         self._status_label.hide()
         self._progress_label.hide()
         self._progress_bar.hide()
