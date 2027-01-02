@@ -8,6 +8,7 @@ from PySide6.QtGui import QBrush, QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QGraphicsItem,
+    QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsView,
     QHeaderView,
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
     from PySide6.QtGui import QContextMenuEvent, QKeyEvent, QMouseEvent
 
 
-class QFastTableContentItem(QGraphicsItem):
+class QFastTableContentItem(QGraphicsRectItem):
     """
     A single graphics item that spans the entire virtual table and paints only the rows
     and columns intersecting the exposed viewport rectangle.
@@ -31,20 +32,24 @@ class QFastTableContentItem(QGraphicsItem):
     region makes the paint cost proportional to the number of *visible* rows rather than
     the total number of rows in the model. This is what makes the view fast for tables
     with thousands of entries.
+
+    The bounding rectangle covers every possible table and does not change, so new rows do not repaint the visible rows.
+    Do not override `boundingRect` in Python. Qt calls it many times per event, and each call would take the GIL.
     """
 
+    MAX_SIZE = 1e9
+
     def __init__(self, table: QFastTableView) -> None:
-        super().__init__()
+        super().__init__(0, 0, self.MAX_SIZE, self.MAX_SIZE)
+        self.setPen(Qt.PenStyle.NoPen)
         self._table = table
         # Without this flag, option.exposedRect is widened to the full boundingRect and we
         # would end up painting every row on every update, defeating the whole purpose.
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption, True)
 
-    def boundingRect(self) -> QRectF:  # type: ignore[override]
-        return QRectF(0, 0, self._table.content_width(), self._table.content_height())
-
     def paint(self, painter, option, widget=None) -> None:  # type: ignore[override] # pylint:disable=unused-argument
-        self._table._paint_cells(painter, option.exposedRect)
+        content = QRectF(0, 0, self._table.content_width(), self._table.content_height())
+        self._table._paint_cells(painter, option.exposedRect.intersected(content))
 
 
 class QFastTableGraphicsView(QGraphicsView):
@@ -158,6 +163,7 @@ class QFastTableView(QWidget):
         self._scene = QGraphicsScene(self)
         self._scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
         self._content = QFastTableContentItem(self)
+        self._scene.setSceneRect(0, 0, 1, 1)
         self._scene.addItem(self._content)
 
         self._gview = QFastTableGraphicsView(self, self._header)
@@ -276,9 +282,17 @@ class QFastTableView(QWidget):
         return float(self.row_count() * self._row_height)
 
     def _update_scene_geometry(self) -> None:
-        self._content.prepareGeometryChange()
-        self._scene.setSceneRect(0, 0, self.content_width(), self.content_height())
+        # Qt uses the bounding rectangle of the content item when the scene rectangle is empty
+        self._scene.setSceneRect(0, 0, max(self.content_width(), 1), max(self.content_height(), 1))
         self._header.setOffset(self._gview.horizontalScrollBar().value())
+
+    def visible_rows(self) -> range:
+        """
+        The rows that are at least partially visible.
+        """
+        top = self._gview.verticalScrollBar().value()
+        last = (top + self._gview.viewport().height()) // self._row_height
+        return range(max(top // self._row_height, 0), min(last + 1, self.row_count()))
 
     def _request_repaint(self) -> None:
         self._content.update()

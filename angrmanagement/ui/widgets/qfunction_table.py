@@ -144,6 +144,9 @@ class FunctionEntryList(Sequence[FunctionTableEntry]):
         funcman = self._funcman
         return (FunctionTableEntry(funcman, addr) for addr in self.addrs)
 
+    def remove(self, addrs: set[int]) -> None:
+        self.addrs = array("Q", [addr for addr in self.addrs if addr not in addrs])
+
     def select(self, entries: Iterable[FunctionTableEntry]) -> FunctionEntryList:
         """
         Make a list of the given entries.
@@ -202,6 +205,19 @@ class QFunctionTableModel(QAbstractTableModel):
         self._data_cache.clear()
         self.filter(self.table_view.filter_text, show_alignment=self.table_view.show_alignment_functions)
 
+    def set_functions(
+        self, raw: FunctionEntryList, raw_addrs: set[int], visible: FunctionEntryList | None, show_alignment: bool
+    ) -> None:
+        """
+        Set the functions of the table. `visible` lists the functions that pass the filter. None if no filter is active.
+        """
+        self._raw_func_list = raw
+        self._raw_addrs = raw_addrs
+        self._func_list = visible
+        self._last_filter_keyword = ""
+        self._last_show_alignment = show_alignment
+        self._rows_changed()
+
     def filter(self, keyword, show_alignment: bool = True) -> None:
         if (not keyword and show_alignment) or self._raw_func_list is None:
             # no active filters; remove the filtering
@@ -223,7 +239,10 @@ class QFunctionTableModel(QAbstractTableModel):
                 )
             else:
                 # `show_alignment` is False here, so we only hide alignment functions
-                self._func_list = base_func_list.select(func for func in base_func_list if not func.is_alignment)
+                is_alignment = self.table_view.function_manager.is_alignment_cached
+                self._func_list = FunctionEntryList(
+                    self.table_view.function_manager, [addr for addr in base_func_list.addrs if not is_alignment(addr)]
+                )
 
         self._last_filter_keyword = keyword
         self._last_show_alignment = show_alignment
@@ -254,15 +273,18 @@ class QFunctionTableModel(QAbstractTableModel):
             self._func_list.addrs.extend(
                 f.addr for f in new_entries if self._func_visible(f, keyword, show_alignment, extra_columns)
             )
-        self._rows_changed()
+        self._data_cache.clear()
+        self.table_view.rows_appended()
 
     def remove_functions(self, addrs: set[int]) -> None:
         if self._raw_func_list is None:
             return
-        self._raw_func_list = self._raw_func_list.select(f for f in self._raw_func_list if f.addr not in addrs)
+        if self._raw_addrs.isdisjoint(addrs):
+            return
+        self._raw_func_list.remove(addrs)
         self._raw_addrs.difference_update(addrs)
         if self._func_list is not None:
-            self._func_list = self._func_list.select(f for f in self._func_list if f.addr not in addrs)
+            self._func_list.remove(addrs)
         self._rows_changed()
 
     def _rows_changed(self) -> None:
@@ -276,6 +298,23 @@ class QFunctionTableModel(QAbstractTableModel):
 
     def clear_data_cache(self):
         self._data_cache = {}
+
+    def row_state(self, row: int) -> tuple:
+        """
+        Everything about the function in a row that its cells show.
+        """
+        assert self.func_list is not None
+        func = self.func_list[row]
+        return (
+            func in self.instance.functions_to_inline,
+            func.is_syscall,
+            func.is_plt,
+            func.is_simprocedure,
+            func.is_alignment,
+            func.from_signature,
+            self.workspace.plugins.color_func(func),
+            *(self._get_column_text(func, col) for col in range(self.NAME_COL, self.columnCount())),
+        )
 
     def invalidate_entries(self) -> None:
         """
@@ -572,6 +611,8 @@ class QFunctionTableView(QFastTableView):
         self.show_alignment_functions = False
         self.filter_text = ""
         self._functions = None
+        # What the visible rows showed at the last refresh
+        self._refreshed_state: tuple | None = None
         self._model = QFunctionTableModel(self.workspace, self.instance, self, None)
 
         self.setModel(self._model)
@@ -597,7 +638,16 @@ class QFunctionTableView(QFastTableView):
             self._model.add_functions(added_funcs)
         if removed_funcs:
             self._model.remove_functions(removed_funcs)
-        self.viewport_update()
+        # We only repaint when the visible rows changed
+        rows = self.visible_rows()
+        state = (rows, [self._model.row_state(row) for row in rows])
+        if state != self._refreshed_state:
+            self._refreshed_state = state
+            self._model.invalidate_entries()
+            self.viewport_update()
+
+    def rows_appended(self) -> None:
+        self._update_scene_geometry()
 
     def changeEvent(self, event):  # type: ignore
         if event.type() == QEvent.Type.PaletteChange:
@@ -625,6 +675,13 @@ class QFunctionTableView(QFastTableView):
             func_entry = self._model.func_list[index]
             self._selected_func.am_obj = self._functions.get_by_addr(func_entry.addr)
             self._selected_func.am_event(func=self._selected_func.am_obj)
+
+    def set_functions(
+        self, functions: FunctionManager, raw: FunctionEntryList, raw_addrs: set[int], visible: FunctionEntryList | None
+    ) -> None:
+        self._functions = functions
+        self.filter_text = ""
+        self._model.set_functions(raw, raw_addrs, visible, self.show_alignment_functions)
 
     def load_functions(self) -> None:
         """
@@ -688,8 +745,8 @@ class QFunctionTable(QWidget):
     Implements a table for listing function details.
     """
 
-    # The maximum number of functions in each step of `load_filter_flags_steps`
-    FILTER_FLAGS_CHUNK = 4000
+    # The maximum number of functions in each step of `load_functions_steps`
+    LOAD_CHUNK = 4000
 
     def __init__(self, parent, instance: Instance, selection_callback=None) -> None:
         super().__init__(parent)
@@ -720,7 +777,7 @@ class QFunctionTable(QWidget):
     def function_manager(self, v: FunctionManager | None):
         if self._table_view is None:
             raise ValueError("QFunctionTableView is uninitialized.")
-        # take the cursor before listing: a function added in between is reported again and skipped by the model
+        # We take the cursor first so that we do not miss a function that is added in between
         self._changes_cursor = v.changes_cursor() if v is not None else None
         self._table_view.function_manager = v
         text = self._filter_box.text()
@@ -733,17 +790,36 @@ class QFunctionTable(QWidget):
     # Public methods
     #
 
-    def load_filter_flags_steps(self, functions: FunctionManager) -> Iterator[None]:
+    def load_functions_steps(self, functions: FunctionManager) -> Iterator[None]:
         """
-        Let the function manager cache the alignment flags of functions in steps so that the next reload of the table
-        does not load these flags from storage.
+        Set the function manager like the `function_manager` property, but in steps so that the GUI thread can handle
+        other events in between.
         """
-        if self._table_view.show_alignment_functions:
+        if self._filter_box.text():
+            self.function_manager = functions
             return
-        for i, addr in enumerate(list(functions)):
-            functions.is_alignment_cached(addr)
-            if i % self.FILTER_FLAGS_CHUNK == self.FILTER_FLAGS_CHUNK - 1:
+        # We take the cursor first so that we do not miss a function that is added in between
+        cursor = functions.changes_cursor()
+        addrs = list(functions)
+        yield
+        raw = FunctionEntryList(functions, addrs)
+        raw_addrs = set(addrs)
+        yield
+        show_alignment = self._table_view.show_alignment_functions
+        visible = None
+        if not show_alignment:
+            visible = FunctionEntryList(functions)
+            is_alignment = functions.is_alignment_cached
+            for i in range(0, len(addrs), self.LOAD_CHUNK):
+                visible.addrs.extend([addr for addr in addrs[i : i + self.LOAD_CHUNK] if not is_alignment(addr)])
                 yield
+        if self._filter_box.text() or show_alignment != self._table_view.show_alignment_functions:
+            # The user changed the filter in the meantime
+            self.function_manager = functions
+            return
+        self._changes_cursor = cursor
+        self._table_view.set_functions(functions, raw, raw_addrs, visible)
+        self.update_displayed_function_count()
 
     def refresh(self) -> None:
         fm = self.function_manager

@@ -58,8 +58,9 @@ class FunctionsView(InstanceView):
 
     def _on_cfg_event(self, **kwargs) -> Iterator[None]:  # pylint:disable=unused-argument
         if not self.instance.cfg.am_none:
-            yield from self._function_table.load_filter_flags_steps(self.instance.kb.functions)
-        self.reload()
+            yield from self._function_table.load_functions_steps(self.instance.kb.functions)
+        else:
+            self.reload()
 
     def subscribe_func_select(self, callback) -> None:
         """

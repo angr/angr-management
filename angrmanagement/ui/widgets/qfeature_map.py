@@ -160,7 +160,7 @@ class FeatureMapItem(QGraphicsItem):
 
         self._last_refresh_timestamp: float = 0
         self._refresh_pending: bool = False
-        self._min_cfb_time_between_refresh: float = 1 / 30
+        self._min_cfb_time_between_refresh: float = 0.25
 
         self._addr_to_region: SortedDict = SortedDict()  # SortedDict[int, "MemoryRegion"]
         self._region_to_position: Mapping[MemoryRegion, float] = {}

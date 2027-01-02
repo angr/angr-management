@@ -10,6 +10,7 @@ import angr
 from angr.knowledge_plugins.functions.function_manager import SpillingFunctionDict
 from common import AngrManagementTestCase, test_location
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
 
 from angrmanagement.ui.views import FunctionsView
 
@@ -108,6 +109,34 @@ class TestFunctionTableIncrementalRefresh(AngrManagementTestCase):
         self.table.refresh()
         assert sorted(self._raw()) == sorted(self.funcs.function_addrs_set.copy())
         assert addrs[0] not in self._raw() and new[0] in self._raw()
+
+    def test_scroll_position_starts_at_zero(self):
+        bars = self.table._table_view._gview.horizontalScrollBar(), self.table._table_view._gview.verticalScrollBar()
+        self.main.show()
+        QApplication.processEvents()
+        assert [bar.value() for bar in bars] == [0, 0]
+        self._add(200)
+        self.table.function_manager = self.funcs
+        QApplication.processEvents()
+        assert [bar.value() for bar in bars] == [0, 0]
+        assert all(bar.maximum() > 0 for bar in bars)
+
+    def test_refresh_repaints_only_changed_rows(self):
+        view = self.table._table_view
+        first = self._add(200)
+        self.table.function_manager = self.funcs
+        self.table.refresh()
+        assert 0 < len(view.visible_rows()) < 200
+        with mock.patch.object(view, "viewport_update") as update:
+            # the new rows are below the visible rows
+            self._add(50)
+            self.table.refresh()
+            update.assert_not_called()
+            assert view._scene.sceneRect().height() == 250 * view._row_height
+
+            self.funcs.get_by_addr(first[0]).name = "renamed"
+            self.table.refresh()
+            update.assert_called_once()
 
     def test_reload_on_invalid_cursor(self):
         self._add(3)
